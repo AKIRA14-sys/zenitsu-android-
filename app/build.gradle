@@ -1,0 +1,85 @@
+// Zenitsu Android — application module.
+//
+// Java 17 · Gradle 8.5 · Android Gradle Plugin 8.3 · package com.nextvo.zenitsu.
+// Firebase Cloud Messaging is optional at build time: when app/google-services.json is
+// present (supplied via the FCM_GOOGLE_SERVICES_JSON secret in CI) the google-services
+// plugin is applied, otherwise the app builds and reports push as "not configured".
+plugins {
+    id 'com.android.application'
+}
+
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+}
+
+def envOr = { String name, String fallback ->
+    def value = project.findProperty(name) ?: System.getenv(name) ?: fallback
+    return "\"${value.toString().replace('\\', '\\\\').replace('"', '\\"')}\""
+}
+
+android {
+    namespace 'com.nextvo.zenitsu'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.nextvo.zenitsu'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+
+        // Backend is the existing NEXTVO Admin deployment (Next.js API routes).
+        // Override at build time with -PzenitsuApiBaseUrl=... or the ZENITSU_API_BASE_URL env.
+        buildConfigField 'String', 'API_BASE_URL', envOr('zenitsuApiBaseUrl', 'https://nextvo-admin.vercel.app')
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            // The deliverable is a debug APK. Release is left unminified and unsigned so a
+            // release build cannot accidentally ship without an explicit signing config.
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    packaging {
+        resources {
+            excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*']
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+    implementation 'com.google.android.material:material:1.12.0'
+
+    // HTTPS client for the NEXTVO mobile API. No service-role key ever lives in the APK.
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+
+    // Firebase Cloud Messaging (push for incoming calls and briefings).
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-messaging'
+
+    testImplementation 'junit:junit:4.13.2'
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification small icon: a white thunder-bolt on transparent, as Android requires
+     (the system tints it). Source vector, no raster assets needed. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.5,2L5,13.2h5.2L9.3,22l8.7,-11.6h-5.4z" />
+</vector>

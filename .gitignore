@@ -1,0 +1,22 @@
+# Gradle / Android build output
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Firebase config is supplied per-environment; never commit real credentials.
+app/google-services.json
+
+# Signing material
+*.jks
+*.keystore
+keystore.properties
+
+# Misc
+.DS_Store
+*.log
