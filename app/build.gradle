@@ -31,11 +31,6 @@ android {
         // Backend is the existing NEXTVO Admin deployment (Next.js API routes).
         // Override at build time with -PzenitsuApiBaseUrl=... or the ZENITSU_API_BASE_URL env.
         buildConfigField 'String', 'API_BASE_URL', envOr('zenitsuApiBaseUrl', 'https://nextvo-admin.vercel.app')
-
-        // Optional Supabase Realtime endpoint used only for WebRTC signaling when a
-        // media gateway is available. Never used for SQL, auth or audio.
-        buildConfigField 'String', 'SUPABASE_URL', envOr('zenitsuSupabaseUrl', 'https://eagalzikryikfibqcpsr.supabase.co')
-        buildConfigField 'String', 'SUPABASE_ANON_KEY', envOr('zenitsuSupabaseAnonKey', '')
     }
 
     buildTypes {
@@ -85,10 +80,6 @@ dependencies {
     // Firebase Cloud Messaging (push for incoming calls and briefings).
     implementation platform('com.google.firebase:firebase-bom:33.7.0')
     implementation 'com.google.firebase:firebase-messaging'
-
-    // WebRTC (free, BSD-licensed): used by WebRtcVoiceTransport when a media gateway is
-    // configured by the backend. Falls back to the turn-based voice transport otherwise.
-    implementation 'io.github.webrtc-sdk:android:125.6422.07'
 
     testImplementation 'junit:junit:4.13.2'
 }

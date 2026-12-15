@@ -2,6 +2,9 @@
 // Deliberately small: one application module, Java 17, AGP 8.3, Gradle 8.5.
 plugins {
     id 'com.android.application' version '8.3.0' apply false
+    // Declared on the classpath only so app/build.gradle can apply it when a Firebase
+    // google-services.json is supplied. Without that file the plugin is never applied.
+    id 'com.google.gms.google-services' version '4.4.2' apply false
 }
 
 tasks.register('clean', Delete) {
