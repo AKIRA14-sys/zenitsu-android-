@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -74,3 +74,17 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      # A stable, browser-downloadable link for every green build. GitHub artifact
+      # downloads require a signed-in session; a release asset can be opened directly.
+      # The asset name is fixed, so each new build replaces the previous file while the
+      # tag itself moves to the latest commit.
+      - name: Publish debug APK as a release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          echo "APK: $APK ($(du -h "$APK" | cut -f1))"
+          gh release view zenitsu-debug >/dev/null 2>&1 || gh release create zenitsu-debug             --target "$GITHUB_SHA" --title "Zenitsu Android — debug build"             --notes "Debug APK of the Zenitsu Android client, built from $GITHUB_SHA. Never commit google-services.json; push is configured per deployment."
+          gh release upload zenitsu-debug "$APK" --clobber
+          gh release edit zenitsu-debug --target "$GITHUB_SHA" --notes "Debug APK of the Zenitsu Android client, built from $GITHUB_SHA ($GITHUB_REF_NAME)."
