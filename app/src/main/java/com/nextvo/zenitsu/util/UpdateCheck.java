@@ -80,9 +80,9 @@ public final class UpdateCheck {
 
                 String tag = release.optString("tag_name", "").trim();
                 String version = stripPrefix(tag);
-                if (version.isEmpty() || !isNumericVersion(version)) continue;
-                if (!isNewer(version, currentVersion)) continue;
-                if (best != null && !isNewer(version, best.version)) continue;
+                if (!Versions.isNumeric(version)) continue;
+                if (!Versions.isNewer(version, currentVersion)) continue;
+                if (best != null && !Versions.isNewer(version, best.version)) continue;
 
                 String url = release.optString("html_url", "").trim();
                 best = new Available(
@@ -100,43 +100,5 @@ public final class UpdateCheck {
         if (tag.isEmpty()) return tag;
         if (tag.charAt(0) == 'v' || tag.charAt(0) == 'V') return tag.substring(1);
         return tag;
-    }
-
-    /** True when the whole string is dotted decimal — nothing else may enter a comparison. */
-    static boolean isNumericVersion(String version) {
-        if (version.isEmpty()) return false;
-        String[] parts = version.split("\\.", -1);
-        for (String part : parts) {
-            if (part.isEmpty()) return false;
-            for (int i = 0; i < part.length(); i++) {
-                if (!Character.isDigit(part.charAt(i))) return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * True when {@code candidate} is strictly ahead of {@code current}. Missing trailing
-     * segments count as zero, so 1.1 is newer than 1.0.9 and 1.0 is not newer than 1.0.
-     */
-    static boolean isNewer(String candidate, String current) {
-        String[] left = candidate.split("\\.");
-        String[] right = current.split("\\.");
-        int length = Math.max(left.length, right.length);
-        for (int i = 0; i < length; i++) {
-            int a = segment(left, i);
-            int b = segment(right, i);
-            if (a != b) return a > b;
-        }
-        return false;
-    }
-
-    private static int segment(String[] parts, int index) {
-        if (index >= parts.length) return 0;
-        try {
-            return Integer.parseInt(parts[index]);
-        } catch (NumberFormatException e) {
-            return 0;
-        }
     }
 }
