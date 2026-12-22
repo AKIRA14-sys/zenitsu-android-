@@ -9,6 +9,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -29,6 +30,10 @@ import java.util.List;
  * Calls and Settings. Panels are plain views built in code and kept alive while the
  * activity lives, so switching back to a panel does not re-fetch what it already has
  * (each panel refreshes itself when it is shown, which is cheap and always current).
+ *
+ * The bar follows the material navigation-bar pattern: an icon over a label, with a pill
+ * behind the icon of the destination you are on, so the current screen is readable at a
+ * glance rather than inferred from which word happens to be bold.
  */
 public class MainActivity extends AppCompatActivity {
     public interface Panel {
@@ -41,11 +46,21 @@ public class MainActivity extends AppCompatActivity {
     private static final String TAB_APPROVALS = "approvals";
     private static final String TAB_CALLS = "calls";
 
+    private static final int[] TAB_ICONS = {
+        R.drawable.ic_tab_home,
+        R.drawable.ic_tab_chat,
+        R.drawable.ic_tab_approvals,
+        R.drawable.ic_tab_calls,
+        R.drawable.ic_tab_settings,
+    };
+
     private FrameLayout container;
     private LinearLayout bottomBar;
-    private final List<TextView> tabs = new ArrayList<>();
+    private final List<View> tabPills = new ArrayList<>();
+    private final List<ImageView> tabIcons = new ArrayList<>();
+    private final List<TextView> tabLabels = new ArrayList<>();
     private final List<Panel> panels = new ArrayList<>();
-    private final String[] tabLabels = { "Home", "Ask", "Approvals", "Calls", "Settings" };
+    private final String[] tabNames = { "Home", "Ask", "Approvals", "Calls", "Settings" };
     private int currentTab = 0;
 
     private ChatPanel chatPanel;
@@ -69,23 +84,53 @@ public class MainActivity extends AppCompatActivity {
         bottomBar.setBackgroundColor(Ui.color(this, R.color.zenitsu_surface));
         bottomBar.setPadding(Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4), Ui.dp(this, 6));
 
-        for (int i = 0; i < tabLabels.length; i++) {
+        for (int i = 0; i < tabNames.length; i++) {
             final int index = i;
-            TextView tab = new TextView(this);
-            tab.setText(tabLabels[i]);
-            tab.setGravity(Gravity.CENTER);
-            tab.setTextSize(13);
-            tab.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            tab.setLayoutParams(params);
-            tab.setOnClickListener(v -> selectTab(index));
-            tabs.add(tab);
-            bottomBar.addView(tab);
+
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            item.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            FrameLayout iconSlot = new FrameLayout(this);
+            View pill = new View(this);
+            FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(Ui.dp(this, 56), Ui.dp(this, 32));
+            pillParams.gravity = Gravity.CENTER;
+            iconSlot.addView(pill, pillParams);
+
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(TAB_ICONS[i]);
+            icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(Ui.dp(this, 24), Ui.dp(this, 24));
+            iconParams.gravity = Gravity.CENTER;
+            iconSlot.addView(icon, iconParams);
+            item.addView(iconSlot, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView label = new TextView(this);
+            label.setText(tabNames[i]);
+            label.setTextSize(11);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, Ui.dp(this, 3), 0, 0);
+            item.addView(label, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            item.setOnClickListener(v -> selectTab(index));
+            tabPills.add(pill);
+            tabIcons.add(icon);
+            tabLabels.add(label);
+            bottomBar.addView(item);
         }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.addView(container, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // A hairline so the bar reads as chrome above the content rather than a card
+        // floating on it.
+        View hairline = new View(this);
+        hairline.setBackgroundColor(Ui.color(this, R.color.zenitsu_stroke));
+        root.addView(hairline, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
         root.addView(bottomBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(root);
 
@@ -172,10 +217,17 @@ public class MainActivity extends AppCompatActivity {
         View view = panels.get(index).view();
         container.addView(view, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        for (int i = 0; i < tabs.size(); i++) {
-            TextView tab = tabs.get(i);
-            tab.setTextColor(i == index ? Ui.color(this, R.color.zenitsu_accent) : Ui.color(this, R.color.zenitsu_muted));
-            tab.setTypeface(i == index ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
+        for (int i = 0; i < tabLabels.size(); i++) {
+            boolean selected = i == index;
+            int fg = Ui.color(this, selected ? R.color.zenitsu_accent : R.color.zenitsu_muted);
+            View pill = tabPills.get(i);
+            pill.setBackground(selected
+                    ? Ui.rounded(this, Ui.color(this, R.color.zenitsu_surface_alt), Ui.color(this, R.color.zenitsu_stroke), 16)
+                    : null);
+            tabIcons.get(i).setColorFilter(fg);
+            TextView label = tabLabels.get(i);
+            label.setTextColor(fg);
+            label.setTypeface(selected ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
         }
         panels.get(index).onShown();
     }
