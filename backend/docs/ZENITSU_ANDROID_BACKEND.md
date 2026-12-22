@@ -265,11 +265,11 @@ or relayed through Supabase Realtime. Text-to-speech is the existing Fish Audio 
 
 | Route                               | Method | Purpose                                                                                                                                                                                                                                                                                                        |
 | ----------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/api/mobile/chat`                  | POST   | `{ message, conversation_id? }` → the bearer twin of `POST /api/zenitsu/chat`: same `converse` engine, same CHAT_TOOLS, same history/memory from Postgres, same budget. `429` on `budget_exhausted`, `503` when no provider is configured, `502` when every provider failed. Never trusts a client transcript. |
+| `/api/mobile/chat`                  | POST   | `{ message, conversation_id?, stream?, client_message_id? }` → the bearer twin of `POST /api/zenitsu/chat`: same `converse` engine, same CHAT_TOOLS, same history/memory from Postgres, same budget. Never trusts a client transcript. With `stream: true` the answer is an NDJSON flow (`delta` / `tool` / `done` / `error`, `X-Accel-Buffering: no`); without it, one JSON object — both shapes persist through one `persistExchange`. `client_message_id` makes a screen retry replay the stored answer instead of buying a second. `429` on `budget_exhausted`, `503` when no provider is configured, `502` when every provider failed. |
 | `/api/mobile/conversations`         | GET    | This admin's conversations, paged (`?q=&limit=&offset=`). Ownership enforced in `nextvo_zenitsu_list_conversations`.                                                                                                                                                                                           |
 | `/api/mobile/conversations/{id}`    | GET    | One conversation's messages, oldest first, plus `hasMore`. `404` for a foreign or unknown id.                                                                                                                                                                                                                  |
 | `/api/mobile/speak`                 | POST   | `{ text, surface?: "chat" \| "call" }` → `{ audioBase64, contentType, model }`. Optional (the app can use Android's own TTS); a failure is a stated reason, and the written reply is never lost.                                                                                                               |
-| `/api/mobile/approvals`             | GET    | The approval queue (`?status=pending\|approved\|rejected\|expired`, default pending) plus the action registry. Shared across admins, read through the caller's own token.                                                                                                                                      |
+| `/api/mobile/approvals`             | GET    | The approval queue (`?status=pending\|approved\|rejected\|expired`, default pending; `?q=` free-text over action, summary and reason) plus the action registry. The needle is reduced to word characters before it reaches PostgREST, so a comma or quote in the query cannot end the `or=` filter early. Shared across admins, read through the caller's own token. |
 | `/api/mobile/approvals/{id}/decide` | POST   | `{ approve, note? }`. Re-reads the row, then calls `nextvo_zenitsu_decide_approval` on the owner's own session. `409` when the request is no longer pending (someone already decided it). Nothing in the assistant can reach this route.                                                                       |
 
 ### 9.3 Devices and push
@@ -279,6 +279,7 @@ or relayed through Supabase Realtime. Text-to-speech is the existing Fish Audio 
 | `/api/mobile/devices` | GET    | This admin's registered push devices (no token is ever echoed).                                                                                    |
 | `/api/mobile/devices` | POST   | `{ token, device_name?, app_version?, platform?: "android" }` → registers/refreshes this installation's FCM token (`nextvo_push_device_register`). |
 | `/api/mobile/devices` | DELETE | `{ token }` → revokes it (`nextvo_push_device_revoke`).                                                                                            |
+| `/api/mobile/devices/test-push` | POST | Sends a data-only `type: "test"` message to **this admin's own devices only** (`503` unconfigured, `409` no device, `200` sent, `502` provider refused). The token is never echoed or logged. Used by the app's "send me a test push" action. |
 
 Only devices with `admin_id = auth.uid()` can be registered or revoked, and the server pushes
 a ring **only** to `admin_id = session.admin_id`. A token is never logged or returned.
@@ -294,13 +295,29 @@ twice. If FCM is unconfigured or a push fails, the session is still `ringing` an
 finds it by polling `/api/mobile/calls/ring` while open. **Push is not a guarantee** on every
 Android/OEM/battery condition — see the app README.
 
+### 9.3a Reminders and briefing delivery
+
+| Route                                    | Method | Purpose                                                                                                                                                                                             |
+| ---------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/api/mobile/reminders`                  | GET    | This owner's upcoming reminders.                                                                                                                                                                      |
+| `/api/mobile/reminders`                  | POST   | `{ text?, dueAt?, phrase?, clientKey? }` → `nextvo_reminder_create` (clamps a past time to now + 1 min, refuses > 7 days, idempotent on `clientKey`). There is **no** insert grant on the table.         |
+| `/api/mobile/reminders/{id}/cancel`      | POST   | Cancels one the caller owns (`404` for a foreign id).                                                                                                                                                 |
+| `/api/mobile/reminders/dispatch`         | POST   | Service-role-shaped drain used by `/api/mobile/calls/dispatch`: `nextvo_dispatch_due_reminders()` claims due rows `for update skip locked` and reports `ringing` / `suppressed` / `deferred`.            |
+| `/api/mobile/briefings`                  | GET    | Today's briefing state (`GENERATED` / `DELIVERY_PENDING` / `DELIVERED` / …) plus the owner's hours, so the app can say *why* nothing rang.                                                             |
+
+Briefing delivery is durable rather than fire-and-forget: `/api/cron/briefing` records
+`GENERATED` before dispatch and `DELIVERY_PENDING` → `DELIVERED`/`EXPIRED` after it, and
+`/api/mobile/calls/dispatch` recovers anything stuck in `DELIVERY_PENDING` for more than
+15 minutes. The rows live in `nextvo_mobile_briefings` (unique on owner + kind + Lagos day)
+so a cron retry is idempotent.
+
 ### 9.4 Home, settings, diagnostics
 
 | Route                     | Method | Purpose                                                                                                                                                                                                                                                                                 |
 | ------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/api/mobile/home`        | GET    | One round trip for the Home screen: account, `serverTime`, `lastConversation`, `nextBriefing` (derived from the real 07:00/20:00 Lagos schedule and the briefing rules; `enabled: false` when switched off), recent `notifications` from `nextvo_notification_log`.                     |
+| `/api/mobile/home`        | GET    | One round trip for the Home screen: account, `serverTime`, `lastConversation`, `nextBriefing` (derived from the **owner's** hours on `nextvo_zenitsu_call_preferences` — 07:00/20:00 Lagos only as the default — and the briefing rules; `enabled: false` when switched off), recent `notifications` from `nextvo_notification_log`. |
 | `/api/mobile/settings`    | GET    | Current `incomingCallsEnabled`, `briefingsEnabled`, `morningEnabled`, `eveningEnabled`, `quietHours`, `ringSeconds`, `schedule`.                                                                                                                                                        |
-| `/api/mobile/settings`    | PATCH  | Edit those settings on the existing tables (`nextvo_zenitsu_call_preferences`, `nextvo_notification_rules` `morning_briefing`/`evening_briefing`/`product_published`, and `addressAs` in the `zenitsu` `nextvo_store_settings` row). No new settings table. Reads back what was stored. |
+| `/api/mobile/settings`    | PATCH  | Edits the owner's own `nextvo_zenitsu_call_preferences` (incoming calls, ring length, daily cap, `morning_hour`/`evening_hour`, `briefings_enabled`/`morning_enabled`/`evening_enabled`) and `addressAs` in the `zenitsu` `nextvo_store_settings` row. **The global `nextvo_notification_rules` are returned read-only and never written here** — one admin's switch used to silence every other admin's briefings. Reads back what was stored. |
 | `/api/mobile/diagnostics` | GET    | Settings "test connection": database reachable + migration applied, AI providers configured, TTS configured, FCM configured. `?deep=1` also runs one tiny per-provider reachability check. No key is ever returned.                                                                     |
 
 ### 9.5 Error shape

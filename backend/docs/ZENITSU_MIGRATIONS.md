@@ -32,10 +32,12 @@ application tests instead, not by these.
 | 8   | `20261209090000_nextvo_publication_capture_fix.sql`       | fix   | replaces trigger + 2 fns; adds 3  |
 | 9   | `20261211100000_nextvo_zenitsu_supplier_intelligence.sql` | 15    | additive                          |
 | 10  | `20261215100000_nextvo_zenitsu_mobile.sql`                | 16    | additive + two widens + 1 replace |
+| 11  | `20261219000000_nextvo_mobile_reliability.sql`            | 17    | additive + one replace            |
 
 Everything earlier than these is already in `main` and should already be applied. These
-nine files assume the schema as it stands after `20261206140000_nextvo_zenitsu_agent.sql`,
-and each assumes the one before it.
+files assume the schema as it stands after `20261206140000_nextvo_zenitsu_agent.sql`,
+and each assumes the one before it. File 11 assumes file 10 (it reuses
+`nextvo_zenitsu_call_preferences`).
 
 **File 8 fixes file 7 and must be applied after it.** File 7's trigger was
 `before update of active`, which never fires when a product is inserted already active —
@@ -512,6 +514,47 @@ roll back → assert gone → re-apply.
 | ---------------------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------- |
 | `FIREBASE_SERVICE_ACCOUNT_JSON`                                        | `src/lib/server/mobile/fcm.ts`      | No ring push is sent; the app still finds a ring by polling while open. |
 | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | same (alternative to the JSON blob) | as above                                                                |
+
+---
+
+## Stage 17 — `20261219000000_nextvo_mobile_reliability.sql`
+
+Briefing delivery that cannot be lost between cron runs, reminders the assistant can
+schedule that ring from the server rather than the phone, and per-owner briefing hours.
+Additive and non-destructive: nothing is dropped except the replaced
+`nextvo_dispatch_briefing_call`, whose signature is unchanged.
+
+| Object                                            | Kind     | Holds                                                                                                                                                                                  |
+| ------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nextvo_mobile_briefings`                         | new table | One row per owner per kind per Lagos day, with a validated state machine: `SCHEDULED → GENERATED → DELIVERY_PENDING → DELIVERED/EXPIRED → RECOVERY_PENDING → RECOVERED → HANDLED`. Unique on `admin_id + kind + for_date`, so a cron retry is idempotent. |
+| `nextvo_mobile_reminders`                         | new table | One due reminder per row (`due_at`, `scheduled/claimed/ringing/completed/cancelled/failed`, optional `client_key` for idempotency). **Select-only for the client**: there is no insert grant, because a reminder that can ring the phone must be created by a definer function. |
+| `nextvo_reminder_create(...)`                     | function  | Creates or returns an existing reminder for the caller. Clamps a past due time to now + 1 minute, refuses anything more than 7 days out, and honours `client_key` so a repeated tool call does not double-ring. |
+| `nextvo_reminder_cancel(uuid)`                    | function  | Cancels a reminder the caller owns; already-completed and cancelled rows are left alone.                                                                                                  |
+| `nextvo_dispatch_due_reminders()`                 | function  | Service-role only (`Execute` revoked from `authenticated`). Claims due rows with `for update skip locked`, reuses the existing preferences, daily ceiling and one-ring rule, and returns `ringing` / `suppressed` / `deferred` counts. |
+| `nextvo_sync_reminder_on_call()` + trigger        | trigger   | A finished call marks its own reminder completed, so a reminder answered by an incoming call cannot ring again.                                                                          |
+| `nextvo_briefing_upsert/mark/history`, `nextvo_reminder_history` | functions | State transitions are validated here rather than trusted to the caller; `GENERATED → DELIVERED` is refused because skipping `DELIVERY_PENDING` would hide a delivery that never happened. |
+| five columns on `nextvo_zenitsu_call_preferences` | column   | `morning_hour`, `evening_hour` (defaults 7 and 20, Lagos) plus `briefings_enabled`, `morning_enabled`, `evening_enabled`. Existing rows read as enabled at the default hours; no backfill is needed. |
+
+**One replace, same signature.** `nextvo_dispatch_briefing_call(text, text, text)` now
+honours those columns before it rings: an owner with briefings off, or outside their
+window, is skipped exactly as an owner with no device is. Because the signature is
+unchanged, the existing cron keeps working before and after this file.
+
+**A defect this file fixed.** The mobile settings route was writing the owner's briefing
+toggles into `nextvo_notification_rules`, which is **global** — one admin's switch silenced
+every other admin's briefing, and put quiet hours onto `product_published`. The route now
+upserts only `nextvo_zenitsu_call_preferences` on `admin_id`; the global WhatsApp rule is
+returned read-only.
+
+**Rollback.** `supabase/migrations/down/20261219000000_nextvo_mobile_reliability.down.sql`
+drops both tables, both triggers, every function above and the five preference columns, and
+restores the original `nextvo_dispatch_briefing_call` body. It is exercised by
+`tests/sql/db-reminders.test.ts`: apply → roll back → assert gone → re-apply.
+
+**Grants.** `nextvo_mobile_briefings` is `select` only for `authenticated` (writes go
+through the definer functions). `nextvo_mobile_reminders` is revoked from `anon` and
+`authenticated` except `select`, and `nextvo_dispatch_due_reminders` has `Execute` revoked
+from `authenticated` — a client can never ring its own phone on a schedule it invented.
 
 ---
 
