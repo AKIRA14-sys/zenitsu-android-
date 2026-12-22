@@ -172,12 +172,12 @@ final class CallsPanel implements MainActivity.Panel {
                     : "No " + filter + " calls among the " + loaded + " loaded.");
             return;
         }
-        StringBuilder headline = new StringBuilder();
-        headline.append(shown.size()).append(shown.size() == 1 ? " call" : " calls");
-        if (!"all".equals(filter)) headline.append(" · ").append(filter);
+        StringBuilder count = new StringBuilder();
+        count.append(shown.size()).append(shown.size() == 1 ? " call" : " calls");
+        if (!"all".equals(filter)) count.append(" · ").append(filter);
         // The history function pages, so a full page means older calls are not in view.
-        if (loaded >= 100) headline.append("  ·  of the most recent 100");
-        status.setText(headline.toString());
+        if (loaded >= 100) count.append("  ·  of the most recent 100");
+        status.setText(count.toString());
         for (Models.CallHistoryItem call : shown) {
             LinearLayout card = Ui.card(activity, 14);
 
