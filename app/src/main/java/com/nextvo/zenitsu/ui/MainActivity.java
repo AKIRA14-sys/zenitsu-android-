@@ -20,7 +20,11 @@ import androidx.core.content.ContextCompat;
 
 import com.nextvo.zenitsu.R;
 import com.nextvo.zenitsu.call.IncomingCallHost;
+import com.nextvo.zenitsu.BuildConfig;
 import com.nextvo.zenitsu.data.SessionManager;
+import com.nextvo.zenitsu.util.Prefs;
+import com.nextvo.zenitsu.util.UpdateCheck;
+import com.nextvo.zenitsu.util.Async;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -160,6 +164,10 @@ public class MainActivity extends AppCompatActivity {
         // Make sure the FCM token is registered now that a session exists.
         IncomingCallHost.requestTokenSync(this);
 
+        // An update is offered once per release, after the screen has settled, and never
+        // over a call that happens to be starting at the same moment.
+        container.postDelayed(this::maybeOfferUpdate, 4000L);
+
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -173,6 +181,35 @@ public class MainActivity extends AppCompatActivity {
                 }
                 setEnabled(false);
                 getOnBackPressedDispatcher().onBackPressed();
+            }
+        });
+    }
+
+    /**
+     * Checks the repository's releases for something newer than this build.
+     *
+     * Silent on every failure: an update check is advisory, so it must never surface an
+     * error dialog, never interrupt anything, and never claim the build is current when
+     * the check simply did not happen.
+     */
+    private void maybeOfferUpdate() {
+        if (isFinishing() || isDestroyed()) return;
+        if (CallActivity.isOpen()) return;
+        final String current = BuildConfig.VERSION_NAME;
+        Async.io(() -> UpdateCheck.check(current), new Async.Result<UpdateCheck.Available>() {
+            @Override
+            public void onSuccess(UpdateCheck.Available available) {
+                if (available == null || isFinishing() || isDestroyed()) return;
+                if (CallActivity.isOpen()) return;
+                // One prompt per release, not one per launch.
+                if (available.version.equals(Prefs.updateOfferedVersion(MainActivity.this))) return;
+                Prefs.setUpdateOfferedVersion(MainActivity.this, available.version);
+                SettingsPanel.offerUpdate(MainActivity.this, available, current);
+            }
+
+            @Override
+            public void onError(Exception error) {
+                // Advisory: a failed check is not news.
             }
         });
     }

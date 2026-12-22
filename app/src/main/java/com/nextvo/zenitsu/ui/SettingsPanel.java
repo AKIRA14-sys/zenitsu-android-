@@ -22,6 +22,9 @@ import com.nextvo.zenitsu.data.SessionManager;
 import com.nextvo.zenitsu.service.TokenSync;
 import com.nextvo.zenitsu.util.Async;
 import com.nextvo.zenitsu.util.Prefs;
+import com.nextvo.zenitsu.util.UpdateCheck;
+
+import androidx.appcompat.app.AlertDialog;
 
 import org.json.JSONObject;
 
@@ -210,7 +213,16 @@ final class SettingsPanel implements MainActivity.Panel {
         accountCard.addView(Ui.muted(activity, SessionManager.get(activity).email() == null
                 ? "Signed in as administrator"
                 : "Signed in as " + SessionManager.get(activity).email()), Ui.matchWrapTop(6));
-        accountCard.addView(Ui.muted(activity, "Version " + BuildConfig.VERSION_NAME), Ui.matchWrapTop(4));
+        LinearLayout versionRow = Ui.row(activity);
+        versionRow.setPadding(0, Ui.dp(activity, 6), 0, 0);
+        TextView versionText = Ui.muted(activity, "Version " + BuildConfig.VERSION_NAME);
+        versionText.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        versionRow.addView(versionText);
+        MaterialButton checkUpdate = Ui.button(activity, "Check for updates", false);
+        checkUpdate.setOnClickListener(v -> checkForUpdates());
+        versionRow.addView(checkUpdate);
+        accountCard.addView(versionRow, Ui.matchWrapTop(4));
+
         MaterialButton signOut = Ui.dangerButton(activity, "Sign out");
         signOut.setOnClickListener(v -> signOut());
         accountCard.addView(signOut, Ui.matchWrapTop(14));
@@ -219,6 +231,60 @@ final class SettingsPanel implements MainActivity.Panel {
         content.addView(Ui.muted(activity, "Zenitsu reads live data from the admin. Speech-to-text happens on this phone; no audio is recorded or stored by the app."), Ui.matchWrapTop(20));
 
         scroll = Ui.scroll(activity, content);
+    }
+
+    /**
+     * Asks GitHub for the newest release and offers it if one is ahead of this build.
+     *
+     * This is the same check the app runs on launch, offered again by hand for the owner
+     * who dismissed the first prompt. A failure says it could not check — it never claims
+     * the installed build is current when the truth is simply unknown.
+     */
+    private void checkForUpdates() {
+        final String current = BuildConfig.VERSION_NAME;
+        Async.io(() -> UpdateCheck.check(current), new Async.Result<UpdateCheck.Available>() {
+            @Override
+            public void onSuccess(UpdateCheck.Available available) {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (available == null) {
+                    // Answered here rather than in the status line at the top of the
+                    // screen, which is scrolled out of view by the time this is tapped.
+                    Toast("You have the newest published release.");
+                    return;
+                }
+                offerUpdate(activity, available, current);
+            }
+
+            @Override
+            public void onError(Exception error) {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                Toast("Could not check for updates right now.");
+            }
+        });
+    }
+
+    /** Shared by the launch prompt and the manual check so both word it the same way. */
+    static void offerUpdate(MainActivity activity, UpdateCheck.Available available, String current) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        String message = "Zenitsu " + available.version + " is available. You have " + current + ".";
+        String notes = available.notes;
+        if (notes != null && !notes.isEmpty()) {
+            message += "\n\n" + (notes.length() > 600 ? notes.substring(0, 600) + "…" : notes);
+        }
+        new AlertDialog.Builder(activity)
+                .setTitle("Update available")
+                .setMessage(message)
+                .setNegativeButton("Not now", null)
+                .setPositiveButton("Open download page", (dialog, which) -> {
+                    try {
+                        activity.startActivity(new Intent(Intent.ACTION_VIEW,
+                                android.net.Uri.parse(available.url)));
+                    } catch (RuntimeException ignored) {
+                        // No browser on the device: the release page is also linked from
+                        // the repository, and nothing here is worth crashing over.
+                    }
+                })
+                .show();
     }
 
     private void addHelp(Context context, LinearLayout parent, String text) {

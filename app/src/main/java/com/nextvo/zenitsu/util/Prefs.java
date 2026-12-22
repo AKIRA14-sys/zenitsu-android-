@@ -13,6 +13,7 @@ public final class Prefs {
     private static final String KEY_SPEAK_CHAT = "speak_chat";
     private static final String KEY_POLL_RINGING = "poll_ringing";
     private static final String KEY_PLAY_BRIEFING_AUDIO = "play_briefing_audio";
+    private static final String KEY_UPDATE_OFFERED = "update_offered_version";
 
     private Prefs() {}
 
@@ -43,6 +44,18 @@ public final class Prefs {
 
     public static void setPollRinging(Context context, boolean value) {
         prefs(context).edit().putBoolean(KEY_POLL_RINGING, value).apply();
+    }
+
+    /**
+     * The newest version this phone has already been told about. An update prompt is
+     * shown once per release, not once per launch.
+     */
+    public static String updateOfferedVersion(Context context) {
+        return prefs(context).getString(KEY_UPDATE_OFFERED, "");
+    }
+
+    public static void setUpdateOfferedVersion(Context context, String version) {
+        prefs(context).edit().putString(KEY_UPDATE_OFFERED, version == null ? "" : version).apply();
     }
 
     public static boolean playBriefingAudio(Context context) {
