@@ -50,9 +50,14 @@ final class SettingsPanel implements MainActivity.Panel {
     private MaterialSwitch eveningSwitch;
     private MaterialSwitch speakSwitch;
     private EditText ringSecondsField;
+    private EditText morningHourField;
+    private EditText eveningHourField;
     private EditText quietFromField;
     private EditText quietToField;
+    private TextView morningLabel;
+    private TextView eveningLabel;
     private MaterialButton saveCallsButton;
+    private MaterialButton saveHoursButton;
     private MaterialButton saveQuietButton;
     private TextView diagnosticsStatus;
     private LinearLayout diagnosticsResult;
@@ -118,7 +123,8 @@ final class SettingsPanel implements MainActivity.Panel {
         morningSwitch = new MaterialSwitch(activity);
         LinearLayout morningRow = Ui.row(activity);
         morningRow.setPadding(0, Ui.dp(activity, 12), 0, 0);
-        morningRow.addView(Ui.body(activity, "Morning briefing (07:00 Lagos)"), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        morningLabel = Ui.body(activity, "Morning briefing (07:00 Lagos)");
+        morningRow.addView(morningLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         morningSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (binding) return;
             patch(JsonPatch.of("morningEnabled", isChecked));
@@ -129,13 +135,41 @@ final class SettingsPanel implements MainActivity.Panel {
         eveningSwitch = new MaterialSwitch(activity);
         LinearLayout eveningRow = Ui.row(activity);
         eveningRow.setPadding(0, Ui.dp(activity, 10), 0, 0);
-        eveningRow.addView(Ui.body(activity, "Evening briefing (20:00 Lagos)"), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        eveningLabel = Ui.body(activity, "Evening briefing (20:00 Lagos)");
+        eveningRow.addView(eveningLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         eveningSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (binding) return;
             patch(JsonPatch.of("eveningEnabled", isChecked));
         });
         eveningRow.addView(eveningSwitch);
         briefingCard.addView(eveningRow);
+
+        // The two hours are edited here rather than assumed at 07:00 and 20:00: the
+        // backend stores them per owner on nextvo_zenitsu_call_preferences, and a screen
+        // that prints a fixed time while the server holds another one is lying to the
+        // person reading it.
+        briefingCard.addView(Ui.muted(activity, "Briefing hours (Lagos time, 0–23)"), Ui.matchWrapTop(16));
+        LinearLayout hoursRow = Ui.row(activity);
+        hoursRow.setPadding(0, Ui.dp(activity, 8), 0, 0);
+        hoursRow.addView(Ui.body(activity, "Morning"));
+        morningHourField = Ui.editText(activity, "7", InputType.TYPE_CLASS_NUMBER);
+        LinearLayout.LayoutParams morningHourParams = new LinearLayout.LayoutParams(Ui.dp(activity, 64), LinearLayout.LayoutParams.WRAP_CONTENT);
+        morningHourParams.leftMargin = Ui.dp(activity, 8);
+        hoursRow.addView(morningHourField, morningHourParams);
+        TextView eveningHourCaption = Ui.body(activity, "Evening");
+        LinearLayout.LayoutParams eveningCaptionParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        eveningCaptionParams.leftMargin = Ui.dp(activity, 14);
+        hoursRow.addView(eveningHourCaption, eveningCaptionParams);
+        eveningHourField = Ui.editText(activity, "20", InputType.TYPE_CLASS_NUMBER);
+        LinearLayout.LayoutParams eveningHourParams = new LinearLayout.LayoutParams(Ui.dp(activity, 64), LinearLayout.LayoutParams.WRAP_CONTENT);
+        eveningHourParams.leftMargin = Ui.dp(activity, 8);
+        hoursRow.addView(eveningHourField, eveningHourParams);
+        briefingCard.addView(hoursRow);
+
+        saveHoursButton = Ui.button(activity, "Save briefing hours", true);
+        saveHoursButton.setOnClickListener(v -> saveBriefingHours());
+        briefingCard.addView(saveHoursButton, Ui.matchWrapTop(14));
 
         briefingCard.addView(Ui.muted(activity, "Quiet hours (Lagos time, 0–23)"), Ui.matchWrapTop(16));
         LinearLayout quietRow = Ui.row(activity);
@@ -240,7 +274,8 @@ final class SettingsPanel implements MainActivity.Panel {
      * who dismissed the first prompt. A failure says it could not check — it never claims
      * the installed build is current when the truth is simply unknown.
      */
-    private void checkForUpdates() {
+    /** Package-visible so the navigation drawer can offer the same check. */
+    void checkForUpdates() {
         final String current = BuildConfig.VERSION_NAME;
         Async.io(() -> UpdateCheck.check(current), new Async.Result<UpdateCheck.Available>() {
             @Override
@@ -339,6 +374,10 @@ final class SettingsPanel implements MainActivity.Panel {
         morningSwitch.setChecked(settings.morningEnabled);
         eveningSwitch.setChecked(settings.eveningEnabled);
         ringSecondsField.setText(String.valueOf(settings.ringSeconds));
+        morningHourField.setText(String.valueOf(settings.morningHour));
+        eveningHourField.setText(String.valueOf(settings.eveningHour));
+        morningLabel.setText("Morning briefing (" + hourLabel(settings.morningHour) + " Lagos)");
+        eveningLabel.setText("Evening briefing (" + hourLabel(settings.eveningHour) + " Lagos)");
         quietFromField.setText(String.valueOf(settings.quietHours != null ? settings.quietHours.from : 22));
         quietToField.setText(String.valueOf(settings.quietHours != null ? settings.quietHours.to : 7));
         binding = false;
@@ -401,6 +440,28 @@ final class SettingsPanel implements MainActivity.Panel {
             // int put cannot fail
         }
         patchAndConfirm(change, "Quiet hours saved.");
+    }
+
+    /** 7 → "07:00", so the label lines up with the way a clock is written. */
+    private static String hourLabel(int hour) {
+        return (hour < 10 ? "0" : "") + hour + ":00";
+    }
+
+    private void saveBriefingHours() {
+        Integer morning = parseBounded(morningHourField.getText().toString(), 0, 23);
+        Integer evening = parseBounded(eveningHourField.getText().toString(), 0, 23);
+        if (morning == null || evening == null) {
+            Toast("Briefing hours must be whole numbers from 0 to 23.");
+            return;
+        }
+        JSONObject change = new JSONObject();
+        try {
+            change.put("morningHour", morning);
+            change.put("eveningHour", evening);
+        } catch (Exception ignored) {
+            // int put cannot fail
+        }
+        patchAndConfirm(change, "Briefing hours saved.");
     }
 
     private void patchAndConfirm(JSONObject change, String successMessage) {
@@ -520,7 +581,8 @@ final class SettingsPanel implements MainActivity.Panel {
         return box;
     }
 
-    private void signOut() {
+    /** Package-visible so the navigation drawer can sign out without opening Settings. */
+    void signOut() {
         status.setText("Signing out…");
         // Revoke the push token first while the access token is still valid, so this phone
         // stops ringing for an owner who has signed out.

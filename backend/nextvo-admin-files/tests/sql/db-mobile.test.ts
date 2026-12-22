@@ -306,6 +306,122 @@ test("mobile history includes direction, transport and the summary, scoped to th
   assert.equal(theirs.length, 0, "another admin's search sees nothing");
 });
 
+// -------------------------------------------------------------------------------------
+// Direction and status are filtered in the database, before the page is cut
+// -------------------------------------------------------------------------------------
+
+test("history filters by direction and status in the database, not in the page", async () => {
+  await closeAllCalls();
+
+  // An outgoing call the owner started and ended himself, and an incoming call that
+  // expired unanswered. Neither row is created through a filter, so the assertions
+  // below are about the filter rather than about how the row was made.
+  const [outbound] = await asAdmin<{ id: string }>("select * from public.nextvo_call_start_mobile(null)");
+  await asAdmin("select * from public.nextvo_call_end($1,'owner')", [outbound.id]);
+  const [inbound] = await h.raw<{ id: string }>(
+    `insert into public.nextvo_call_sessions (admin_id, status, direction, ring_expires_at)
+     values ($1, 'missed', 'incoming', now() - interval '1 minute') returning id`,
+    [ADMIN],
+  );
+
+  const all = await asAdmin<{ id: string; direction: string; status: string }>(
+    "select * from public.nextvo_call_history_mobile(null, 100, 0, null, null)",
+  );
+  const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
+
+  const outgoing = await asAdmin<{ id: string; direction: string }>(
+    "select * from public.nextvo_call_history_mobile(null, 100, 0, 'outgoing', null)",
+  );
+  assert.deepEqual(
+    ids(outgoing),
+    ids(all.filter((row) => row.direction === "outgoing")),
+    "the direction filter returns exactly the outgoing rows",
+  );
+  assert.ok(!outgoing.some((row) => row.id === inbound.id), "a missed incoming call is not outgoing");
+
+  const missed = await asAdmin<{ id: string; status: string }>(
+    "select * from public.nextvo_call_history_mobile(null, 100, 0, null, 'missed')",
+  );
+  assert.deepEqual(
+    ids(missed),
+    ids(all.filter((row) => row.status === "missed")),
+    "the status filter returns exactly the missed rows",
+  );
+  assert.ok(
+    missed.some((row) => row.id === inbound.id),
+    "the unanswered incoming call is missed",
+  );
+
+  const both = await asAdmin<{ id: string }>(
+    "select * from public.nextvo_call_history_mobile(null, 100, 0, 'incoming', 'missed')",
+  );
+  assert.deepEqual(
+    ids(both),
+    ids(all.filter((row) => row.direction === "incoming" && row.status === "missed")),
+    "direction and status are combined in the database, so the page is cut after the filter",
+  );
+
+  const unknownDirection = await asAdmin<{ id: string }>(
+    "select * from public.nextvo_call_history_mobile(null, 100, 0, 'sideways', null)",
+  );
+  assert.equal(unknownDirection.length, 0, "an unknown direction matches nothing rather than everything");
+
+  const unknownStatus = await asAdmin<{ id: string }>(
+    "select * from public.nextvo_call_history_mobile(null, 100, 0, null, 'vanishing')",
+  );
+  assert.equal(unknownStatus.length, 0, "an unknown status matches nothing rather than everything");
+});
+
+// -------------------------------------------------------------------------------------
+// Settings can ring the owner's own phone on the production path
+// -------------------------------------------------------------------------------------
+
+test("the owner can ring his own phone, and the incoming-calls switch still governs it", async () => {
+  await closeAllCalls();
+
+  const [first] = await asAdmin<{ nextvo_test_ring: string }>("select public.nextvo_test_ring(null)");
+  assert.ok(first.nextvo_test_ring, "a ring was created");
+
+  const [row] = await h.raw<{ status: string; direction: string; ring_expires_at: string; ring_reason: string }>(
+    `select status, direction, ring_expires_at, ring_reason
+       from public.nextvo_call_sessions where id = $1`,
+    [first.nextvo_test_ring],
+  );
+  assert.equal(row.status, "ringing", "the session is in the state the phone polls for");
+  assert.equal(row.direction, "incoming", "and it reads as an incoming call");
+  assert.equal(row.ring_reason, "Test incoming call");
+  assert.ok(new Date(row.ring_expires_at).getTime() > Date.now(), "the ring has not expired yet");
+
+  const [again] = await asAdmin<{ nextvo_test_ring: string }>("select public.nextvo_test_ring(null)");
+  assert.equal(again.nextvo_test_ring, first.nextvo_test_ring, "one ring at a time: the live one is returned");
+
+  // With incoming calls switched off the button must not ring, because it would report
+  // a state the real dispatcher would never produce.
+  await closeAllCalls();
+  await h.raw("update public.nextvo_zenitsu_call_preferences set event_calls_enabled = false where admin_id = $1", [
+    ADMIN,
+  ]);
+  await assert.rejects(
+    () => asAdmin<{ nextvo_test_ring: string }>("select public.nextvo_test_ring(null)"),
+    /switched off/i,
+  );
+  await h.raw("update public.nextvo_zenitsu_call_preferences set event_calls_enabled = true where admin_id = $1", [
+    ADMIN,
+  ]);
+
+  // The ring belongs to whoever asked, never to a phone that happened to be signed in.
+  await closeAllCalls();
+  const [other] = await asAdminB<{ nextvo_test_ring: string }>("select public.nextvo_test_ring(null)");
+  const [otherRow] = await h.raw<{ admin_id: string }>(
+    "select admin_id from public.nextvo_call_sessions where id = $1",
+    [other.nextvo_test_ring],
+  );
+  assert.equal(otherRow.admin_id, ADMIN_B, "the call is filed against the caller");
+
+  // A signed-in non-admin cannot ring anything.
+  await assert.rejects(() => asCustomer("select public.nextvo_test_ring(null)"), /Administrator/i);
+});
+
 test("call detail returns the transcript and summary, and null for a foreign call", async () => {
   await closeAllCalls();
   const [started] = await asAdmin<{ id: string }>("select * from public.nextvo_call_start_mobile(null)");

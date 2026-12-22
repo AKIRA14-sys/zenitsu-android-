@@ -69,6 +69,7 @@ test("the mobile backend exposes the routes the app needs", () => {
     "src/app/api/mobile/calls/ring/route.ts",
     "src/app/api/mobile/calls/turn/route.ts",
     "src/app/api/mobile/calls/history/route.ts",
+    "src/app/api/mobile/calls/test-ring/route.ts",
     "src/app/api/mobile/calls/[id]/route.ts",
     "src/app/api/mobile/calls/[id]/summary/route.ts",
     "src/app/api/mobile/calls/dispatch/route.ts",
@@ -86,6 +87,29 @@ test("the mobile backend exposes the routes the app needs", () => {
   ]) {
     assert.ok(MOBILE_ROUTES.includes(route), `${route} is missing`);
   }
+});
+
+test("call history filters are evaluated by the database, not over a page in the route", () => {
+  const source = read("src/app/api/mobile/calls/history/route.ts");
+  // Both filters travel as named RPC arguments, so nextvo_call_history_mobile can apply
+  // them before limit/offset. Filtering the returned page would only ever speak about
+  // the rows that happened to be in the window, and an empty page would be reported as
+  // an empty history.
+  assert.match(source, /p_direction/, "direction is passed to the database");
+  assert.match(source, /p_status/, "status is passed to the database");
+  assert.match(source, /z\.enum\(CALL_DIRECTIONS\)/, "direction is enumerated before it is trusted");
+  assert.match(source, /z\.enum\(CALL_STATUSES\)/, "status is enumerated before it is trusted");
+  assert.ok(!/\.filter\(/.test(source), "the route does not post-filter the rows it receives");
+});
+
+test("the test-call route rings through the database and only reports a refusal", () => {
+  const source = read("src/app/api/mobile/calls/test-ring/route.ts");
+  assert.match(source, /nextvo_test_ring/, "the ring is created by the database function");
+  assert.match(source, /requireMobileAdmin\(/, "the caller is identified first");
+  // Whether the ring may happen - the switch, one ring at a time, the daily ceiling and
+  // the caller's identity - is decided in Postgres, where the real dispatcher decides
+  // it, so the button cannot report a state the real path would refuse.
+  assert.ok(!/nextvo_call_sessions/.test(source), "the route does not insert a session itself");
 });
 
 test("every mobile route except sign-in/refresh requires an administrator bearer token", () => {

@@ -1,19 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#080A12</color>
+    <color name="ic_launcher_background">#0A0D1A</color>
 
-    <!-- Zenitsu palette: near-black night background, deep indigo surfaces, the yellow of
-         Zenitsu's haori as the single accent. -->
-    <color name="zenitsu_bg">#0A0C14</color>
-    <color name="zenitsu_surface">#141929</color>
-    <color name="zenitsu_surface_alt">#1C2240</color>
-    <color name="zenitsu_stroke">#2A3358</color>
-    <color name="zenitsu_text">#F2F4FF</color>
-    <color name="zenitsu_muted">#9AA3C7</color>
-    <color name="zenitsu_accent">#F7B93E</color>
-    <color name="zenitsu_accent_dark">#C7891A</color>
-    <color name="zenitsu_good">#4CD48A</color>
-    <color name="zenitsu_warn">#F58B4C</color>
-    <color name="zenitsu_bad">#F0626F</color>
-    <color name="zenitsu_on_accent">#1C1300</color>
+    <!-- Zenitsu palette: a blue-black night background, deep indigo surfaces and a
+         violet-blue accent. The accent carries the primary buttons, the active nav pill
+         and every owner-authored chat bubble, so it is chosen to hold white text at
+         body size (4.8:1) rather than to look good as a hairline. -->
+    <color name="zenitsu_bg">#0A0D1A</color>
+    <color name="zenitsu_surface">#151A2E</color>
+    <color name="zenitsu_surface_alt">#1E2544</color>
+    <color name="zenitsu_stroke">#2E3866</color>
+    <color name="zenitsu_text">#F1F3FF</color>
+    <color name="zenitsu_muted">#9BA4CC</color>
+    <color name="zenitsu_accent">#6C5CE7</color>
+    <color name="zenitsu_accent_dark">#5346C8</color>
+    <color name="zenitsu_good">#3FD49A</color>
+    <color name="zenitsu_warn">#F59E4C</color>
+    <color name="zenitsu_bad">#FF6B81</color>
+    <color name="zenitsu_on_accent">#FFFFFF</color>
 </resources>

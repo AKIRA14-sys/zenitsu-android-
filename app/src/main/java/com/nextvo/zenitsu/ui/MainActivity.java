@@ -3,6 +3,7 @@ package com.nextvo.zenitsu.ui;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -17,6 +18,8 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.GravityCompat;
+import androidx.drawerlayout.widget.DrawerLayout;
 
 import com.nextvo.zenitsu.R;
 import com.nextvo.zenitsu.call.IncomingCallHost;
@@ -38,6 +41,11 @@ import java.util.List;
  * The bar follows the material navigation-bar pattern: an icon over a label, with a pill
  * behind the icon of the destination you are on, so the current screen is readable at a
  * glance rather than inferred from which word happens to be bold.
+ *
+ * A navigation drawer sits behind the hamburger for the things a five-slot bar has no
+ * room for without crowding: the same five destinations at a readable size, plus the
+ * update check and sign-out. The drawer is not the only way to reach any of them — the
+ * bar still switches destinations on its own — so nothing becomes drawer-only.
  */
 public class MainActivity extends AppCompatActivity {
     public interface Panel {
@@ -60,14 +68,18 @@ public class MainActivity extends AppCompatActivity {
 
     private FrameLayout container;
     private LinearLayout bottomBar;
+    private DrawerLayout drawerLayout;
     private final List<View> tabPills = new ArrayList<>();
     private final List<ImageView> tabIcons = new ArrayList<>();
     private final List<TextView> tabLabels = new ArrayList<>();
+    private final List<ImageView> drawerIcons = new ArrayList<>();
+    private final List<TextView> drawerLabels = new ArrayList<>();
     private final List<Panel> panels = new ArrayList<>();
     private final String[] tabNames = { "Home", "Ask", "Approvals", "Calls", "Settings" };
     private int currentTab = 0;
 
     private ChatPanel chatPanel;
+    private SettingsPanel settingsPanel;
     private SessionManager.Listener sessionListener;
 
     @Override
@@ -127,8 +139,11 @@ public class MainActivity extends AppCompatActivity {
             bottomBar.addView(item);
         }
 
+        drawerLayout = new DrawerLayout(this);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.addView(buildAppBar(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(container, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         // A hairline so the bar reads as chrome above the content rather than a card
         // floating on it.
@@ -136,14 +151,20 @@ public class MainActivity extends AppCompatActivity {
         hairline.setBackgroundColor(Ui.color(this, R.color.zenitsu_stroke));
         root.addView(hairline, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
         root.addView(bottomBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        setContentView(root);
+
+        drawerLayout.addView(root, new DrawerLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        DrawerLayout.LayoutParams drawerParams = new DrawerLayout.LayoutParams(
+                Ui.dp(this, 300), ViewGroup.LayoutParams.MATCH_PARENT, GravityCompat.START);
+        drawerLayout.addView(buildDrawer(), drawerParams);
+        setContentView(drawerLayout);
 
         panels.add(new HomePanel(this));
         chatPanel = new ChatPanel(this);
         panels.add(chatPanel);
         panels.add(new ApprovalsPanel(this));
         panels.add(new CallsPanel(this));
-        panels.add(new SettingsPanel(this));
+        settingsPanel = new SettingsPanel(this);
+        panels.add(settingsPanel);
 
         String startTab = getIntent().getStringExtra("open_tab");
         if (TAB_HOME.equals(startTab)) currentTab = 0;
@@ -171,6 +192,10 @@ public class MainActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                if (drawerLayout.isDrawerOpen(GravityCompat.START)) {
+                    drawerLayout.closeDrawer(GravityCompat.START);
+                    return;
+                }
                 if (currentTab == 1 && chatPanel != null && chatPanel.isInConversation()) {
                     chatPanel.showList();
                     return;
@@ -266,7 +291,140 @@ public class MainActivity extends AppCompatActivity {
             label.setTextColor(fg);
             label.setTypeface(selected ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
         }
+        for (int i = 0; i < drawerLabels.size(); i++) {
+            boolean selected = i == index;
+            int fg = Ui.color(this, selected ? R.color.zenitsu_accent : R.color.zenitsu_muted);
+            drawerIcons.get(i).setColorFilter(fg);
+            TextView label = drawerLabels.get(i);
+            label.setTextColor(fg);
+            label.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
         panels.get(index).onShown();
+    }
+
+    /**
+     * The chrome above the panels: a hamburger that opens the drawer and the app name.
+     *
+     * The panels each print their own heading, so this bar carries the brand rather than
+     * repeating the section name twice in the same column.
+     */
+    private View buildAppBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(Ui.color(this, R.color.zenitsu_bg));
+        bar.setPadding(Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 2));
+
+        ImageView menuButton = new ImageView(this);
+        menuButton.setImageResource(R.drawable.ic_menu);
+        menuButton.setColorFilter(Ui.color(this, R.color.zenitsu_text));
+        menuButton.setContentDescription("Open navigation");
+        menuButton.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
+        menuButton.setOnClickListener(v -> drawerLayout.openDrawer(GravityCompat.START));
+        bar.addView(menuButton, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView title = new TextView(this);
+        title.setText("Zenitsu");
+        title.setTextSize(18);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(Ui.color(this, R.color.zenitsu_text));
+        title.setPadding(Ui.dp(this, 12), 0, 0, 0);
+        bar.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        return bar;
+    }
+
+    /**
+     * The drawer: who is signed in, the five destinations, and the two account actions
+     * the bottom bar has no room for. Every destination is also on the bar, so the drawer
+     * is a second route rather than a hidden one.
+     */
+    private View buildDrawer() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(Ui.color(this, R.color.zenitsu_surface));
+        panel.setPadding(Ui.dp(this, 16), Ui.dp(this, 28), Ui.dp(this, 16), Ui.dp(this, 20));
+
+        TextView brand = new TextView(this);
+        brand.setText("Zenitsu for NEXTVO Admin");
+        brand.setTextSize(15);
+        brand.setTypeface(Typeface.DEFAULT_BOLD);
+        brand.setTextColor(Ui.color(this, R.color.zenitsu_text));
+        panel.addView(brand);
+
+        String email = SessionManager.get(this).email();
+        TextView account = new TextView(this);
+        account.setText(email == null || email.isEmpty() ? "Signed in as administrator" : email);
+        account.setTextSize(13);
+        account.setTextColor(Ui.color(this, R.color.zenitsu_muted));
+        account.setPadding(0, Ui.dp(this, 4), 0, 0);
+        panel.addView(account);
+
+        TextView version = new TextView(this);
+        version.setText("Version " + BuildConfig.VERSION_NAME);
+        version.setTextSize(12);
+        version.setTextColor(Ui.color(this, R.color.zenitsu_muted));
+        version.setPadding(0, Ui.dp(this, 2), 0, 0);
+        panel.addView(version);
+
+        panel.addView(drawerDivider());
+
+        for (int i = 0; i < tabNames.length; i++) {
+            final int index = i;
+            panel.addView(drawerItem(tabNames[i], TAB_ICONS[i], () -> selectTab(index), true));
+        }
+
+        panel.addView(drawerDivider());
+        panel.addView(drawerItem("Check for updates", R.drawable.ic_refresh, () -> {
+            if (settingsPanel != null) settingsPanel.checkForUpdates();
+        }, false));
+        panel.addView(drawerItem("Sign out", R.drawable.ic_logout, () -> {
+            if (settingsPanel != null) settingsPanel.signOut();
+        }, false));
+
+        return panel;
+    }
+
+    private View drawerDivider() {
+        View line = new View(this);
+        line.setBackgroundColor(Ui.color(this, R.color.zenitsu_stroke));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1));
+        params.topMargin = Ui.dp(this, 14);
+        params.bottomMargin = Ui.dp(this, 6);
+        line.setLayoutParams(params);
+        return line;
+    }
+
+    /** One drawer row. `track` marks the five destinations so {@link #selectTab} can paint them. */
+    private LinearLayout drawerItem(String label, int iconRes, Runnable action, boolean track) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dp(this, 10), Ui.dp(this, 13), Ui.dp(this, 10), Ui.dp(this, 13));
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setColorFilter(Ui.color(this, R.color.zenitsu_muted));
+        row.addView(icon, new LinearLayout.LayoutParams(Ui.dp(this, 22), Ui.dp(this, 22)));
+
+        TextView text = new TextView(this);
+        text.setText(label);
+        text.setTextSize(15);
+        text.setTextColor(Ui.color(this, R.color.zenitsu_text));
+        text.setPadding(Ui.dp(this, 14), 0, 0, 0);
+        row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (track) {
+            drawerIcons.add(icon);
+            drawerLabels.add(text);
+        }
+
+        row.setOnClickListener(v -> {
+            drawerLayout.closeDrawer(GravityCompat.START);
+            action.run();
+        });
+        return row;
     }
 
     public void openChat(String conversationId) {

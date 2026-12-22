@@ -1,3 +1,224 @@
+diff --git a/docs/ZENITSU_ANDROID_BACKEND.md b/docs/ZENITSU_ANDROID_BACKEND.md
+index d612e44..2e19953 100644
+--- a/docs/ZENITSU_ANDROID_BACKEND.md
++++ b/docs/ZENITSU_ANDROID_BACKEND.md
+@@ -243,17 +243,18 @@ RLS and every definer function checks `nextvo_is_admin()` against the real `auth
+ 
+ ### 9.2 Calls
+ 
+-| Route                            | Method | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+-| -------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+-| `/api/mobile/calls`              | POST   | Start an outgoing call (`nextvo_call_start_mobile`; recorded `transport = 'mobile'`, `direction = 'outgoing'`). `409` if one is already live. Returns `{ session, maxSeconds }` (cap 15 min).                                                                                                                                                                                                                                                 |
+-| `/api/mobile/calls`              | PATCH  | `{ sessionId, reason }` → end the call (idempotent; first reason kept).                                                                                                                                                                                                                                                                                                                                                                       |
+-| `/api/mobile/calls/ring`         | GET    | The incoming call ringing at this owner (`?adopt=<id>` returns one without changing it). Sweeps expired rings first.                                                                                                                                                                                                                                                                                                                          |
+-| `/api/mobile/calls/ring`         | POST   | `{ callId, action: "answer" \| "decline" \| "missed" }`. Answer only moves a live `ringing` call; every failure is `409` so a guessed id cannot confirm another admin's call.                                                                                                                                                                                                                                                                 |
+-| `/api/mobile/calls/turn`         | POST   | `{ sessionId, text, source: "device" \| "typed", atSeconds? }` → `{ reply, provider, dataAvailable, unavailable, voice: { generated, audioBase64?, contentType?, reason? }, origin, ended? }`. Runs the **same** `runZenitsuTurn` with `CALL_TOOLS` as the web call. The owner's text is stored with origin `device` or `typed` (never `server`); Zenitsu's answer is stored with origin `server` only when the service-role client wrote it. |
+-| `/api/mobile/calls/history`      | GET    | Paged history (`?q=&limit=&offset=`) from `nextvo_call_history_mobile`: `direction`, `transport`, `status` (incl. `missed`/`declined`/`failed`), timestamps, `summary`, `followUps`. Scoped to `auth.uid()` in SQL.                                                                                                                                                                                                                           |
+-| `/api/mobile/calls/{id}`         | GET    | One call: session, full transcript (`turns` with `origin`), `summary`. `404` for a foreign or unknown id (`nextvo_call_detail` returns null). `?summarize=1` generates and stores a summary for a finished call (same gateway, budget, prompt layers).                                                                                                                                                                                        |
+-| `/api/mobile/calls/{id}/summary` | POST   | Generate and store a summary once for a finished call. Existing summary returned without a provider call; live/empty call → `409`; no eligible provider → `502`/`429`.                                                                                                                                                                                                                                                                        |
+-| `/api/mobile/calls/dispatch`     | POST   | Lets the open app ask the server to drain the event-call outbox now (same recovery-first order and server-only dispatch decision as `POST /api/zenitsu/call/dispatch`, with bearer auth). Takes no input; returns counts and the call ids it created.                                                                                                                                                                                         |
++| Route                            | Method | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
++| -------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
++| `/api/mobile/calls`              | POST   | Start an outgoing call (`nextvo_call_start_mobile`; recorded `transport = 'mobile'`, `direction = 'outgoing'`). `409` if one is already live. Returns `{ session, maxSeconds }` (cap 15 min).                                                                                                                                                                                                                                                                                                                                                                                    |
++| `/api/mobile/calls`              | PATCH  | `{ sessionId, reason }` → end the call (idempotent; first reason kept).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
++| `/api/mobile/calls/ring`         | GET    | The incoming call ringing at this owner (`?adopt=<id>` returns one without changing it). Sweeps expired rings first.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
++| `/api/mobile/calls/ring`         | POST   | `{ callId, action: "answer" \| "decline" \| "missed" }`. Answer only moves a live `ringing` call; every failure is `409` so a guessed id cannot confirm another admin's call.                                                                                                                                                                                                                                                                                                                                                                                                    |
++| `/api/mobile/calls/turn`         | POST   | `{ sessionId, text, source: "device" \| "typed", atSeconds? }` → `{ reply, provider, dataAvailable, unavailable, voice: { generated, audioBase64?, contentType?, reason? }, origin, ended? }`. Runs the **same** `runZenitsuTurn` with `CALL_TOOLS` as the web call. The owner's text is stored with origin `device` or `typed` (never `server`); Zenitsu's answer is stored with origin `server` only when the service-role client wrote it.                                                                                                                                    |
++| `/api/mobile/calls/history`      | GET    | Paged history (`?q=&limit=&offset=`) from `nextvo_call_history_mobile`: `direction`, `transport`, `status` (incl. `missed`/`declined`/`failed`), timestamps, `summary`, `followUps`. Scoped to `auth.uid()` in SQL. `?direction=incoming\|outgoing` and `?status=` (one of `ringing`, `connecting`, `active`, `ended`, `failed`, `declined`, `missed`) are passed into the same function, so the database filters **before** it pages — filtering the returned page would only ever describe the rows that happened to be in the window. An unknown value is refused with `400`. |
++| `/api/mobile/calls/test-ring`    | POST   | Rings **this** phone on demand from the app's Settings (`201` with `callId`). The ring is created by `nextvo_test_ring`, which applies the incoming-calls switch, the one-live-call rule and the daily ceiling in Postgres, so a `409` means the switch is off or the ceiling is reached — information for the owner, not a fault.                                                                                                                                                                                                                                               |
++| `/api/mobile/calls/{id}`         | GET    | One call: session, full transcript (`turns` with `origin`), `summary`. `404` for a foreign or unknown id (`nextvo_call_detail` returns null). `?summarize=1` generates and stores a summary for a finished call (same gateway, budget, prompt layers).                                                                                                                                                                                                                                                                                                                           |
++| `/api/mobile/calls/{id}/summary` | POST   | Generate and store a summary once for a finished call. Existing summary returned without a provider call; live/empty call → `409`; no eligible provider → `502`/`429`.                                                                                                                                                                                                                                                                                                                                                                                                           |
++| `/api/mobile/calls/dispatch`     | POST   | Lets the open app ask the server to drain the event-call outbox now (same recovery-first order and server-only dispatch decision as `POST /api/zenitsu/call/dispatch`, with bearer auth). Takes no input; returns counts and the call ids it created.                                                                                                                                                                                                                                                                                                                            |
+ 
+ **Speech-to-text is on the device.** The Android app uses its own recogniser; only text
+ reaches these routes, labelled `device`, exactly as the web call labels browser-recognised
+@@ -263,14 +264,14 @@ or relayed through Supabase Realtime. Text-to-speech is the existing Fish Audio
+ 
+ ### 9.2a Chat, history, speech and approvals
+ 
+-| Route                               | Method | Purpose                                                                                                                                                                                                                                                                                                        |
+-| ----------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+-| `/api/mobile/chat`                  | POST   | `{ message, conversation_id? }` → the bearer twin of `POST /api/zenitsu/chat`: same `converse` engine, same CHAT_TOOLS, same history/memory from Postgres, same budget. `429` on `budget_exhausted`, `503` when no provider is configured, `502` when every provider failed. Never trusts a client transcript. |
+-| `/api/mobile/conversations`         | GET    | This admin's conversations, paged (`?q=&limit=&offset=`). Ownership enforced in `nextvo_zenitsu_list_conversations`.                                                                                                                                                                                           |
+-| `/api/mobile/conversations/{id}`    | GET    | One conversation's messages, oldest first, plus `hasMore`. `404` for a foreign or unknown id.                                                                                                                                                                                                                  |
+-| `/api/mobile/speak`                 | POST   | `{ text, surface?: "chat" \| "call" }` → `{ audioBase64, contentType, model }`. Optional (the app can use Android's own TTS); a failure is a stated reason, and the written reply is never lost.                                                                                                               |
+-| `/api/mobile/approvals`             | GET    | The approval queue (`?status=pending\|approved\|rejected\|expired`, default pending) plus the action registry. Shared across admins, read through the caller's own token.                                                                                                                                      |
+-| `/api/mobile/approvals/{id}/decide` | POST   | `{ approve, note? }`. Re-reads the row, then calls `nextvo_zenitsu_decide_approval` on the owner's own session. `409` when the request is no longer pending (someone already decided it). Nothing in the assistant can reach this route.                                                                       |
++| Route                               | Method | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
++| ----------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
++| `/api/mobile/chat`                  | POST   | `{ message, conversation_id?, stream?, client_message_id? }` → the bearer twin of `POST /api/zenitsu/chat`: same `converse` engine, same CHAT_TOOLS, same history/memory from Postgres, same budget. Never trusts a client transcript. With `stream: true` the answer is an NDJSON flow (`delta` / `tool` / `done` / `error`, `X-Accel-Buffering: no`); without it, one JSON object — both shapes persist through one `persistExchange`. `client_message_id` makes a screen retry replay the stored answer instead of buying a second. `429` on `budget_exhausted`, `503` when no provider is configured, `502` when every provider failed. |
++| `/api/mobile/conversations`         | GET    | This admin's conversations, paged (`?q=&limit=&offset=`). Ownership enforced in `nextvo_zenitsu_list_conversations`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
++| `/api/mobile/conversations/{id}`    | GET    | One conversation's messages, oldest first, plus `hasMore`. `404` for a foreign or unknown id.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
++| `/api/mobile/speak`                 | POST   | `{ text, surface?: "chat" \| "call" }` → `{ audioBase64, contentType, model }`. Optional (the app can use Android's own TTS); a failure is a stated reason, and the written reply is never lost.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
++| `/api/mobile/approvals`             | GET    | The approval queue (`?status=pending\|approved\|rejected\|expired`, default pending; `?q=` free-text over action, summary and reason) plus the action registry. The needle is reduced to word characters before it reaches PostgREST, so a comma or quote in the query cannot end the `or=` filter early. Shared across admins, read through the caller's own token.                                                                                                                                                                                                                                                                        |     |
++| `/api/mobile/approvals/{id}/decide` | POST   | `{ approve, note? }`. Re-reads the row, then calls `nextvo_zenitsu_decide_approval` on the owner's own session. `409` when the request is no longer pending (someone already decided it). Nothing in the assistant can reach this route.                                                                                                                                                                                                                                                                                                                                                                                                    |
+ 
+ ### 9.3 Devices and push
+ 
+@@ -297,14 +298,30 @@ twice. If FCM is unconfigured or a push fails, the session is still `ringing` an
+ finds it by polling `/api/mobile/calls/ring` while open. **Push is not a guarantee** on every
+ Android/OEM/battery condition — see the app README.
+ 
++### 9.3a Reminders and briefing delivery
++
++| Route                               | Method | Purpose                                                                                                                                                                                          |
++| ----------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
++| `/api/mobile/reminders`             | GET    | This owner's upcoming reminders.                                                                                                                                                                 |
++| `/api/mobile/reminders`             | POST   | `{ text?, dueAt?, phrase?, clientKey? }` → `nextvo_reminder_create` (clamps a past time to now + 1 min, refuses > 7 days, idempotent on `clientKey`). There is **no** insert grant on the table. |
++| `/api/mobile/reminders/{id}/cancel` | POST   | Cancels one the caller owns (`404` for a foreign id).                                                                                                                                            |
++| `/api/mobile/reminders/dispatch`    | POST   | Service-role-shaped drain used by `/api/mobile/calls/dispatch`: `nextvo_dispatch_due_reminders()` claims due rows `for update skip locked` and reports `ringing` / `suppressed` / `deferred`.    |
++| `/api/mobile/briefings`             | GET    | Today's briefing state (`GENERATED` / `DELIVERY_PENDING` / `DELIVERED` / …) plus the owner's hours, so the app can say _why_ nothing rang.                                                       |
++
++Briefing delivery is durable rather than fire-and-forget: `/api/cron/briefing` records
++`GENERATED` before dispatch and `DELIVERY_PENDING` → `DELIVERED`/`EXPIRED` after it, and
++`/api/mobile/calls/dispatch` recovers anything stuck in `DELIVERY_PENDING` for more than
++15 minutes. The rows live in `nextvo_mobile_briefings` (unique on owner + kind + Lagos day)
++so a cron retry is idempotent.
++
+ ### 9.4 Home, settings, diagnostics
+ 
+-| Route                     | Method | Purpose                                                                                                                                                                                                                                                                                 |
+-| ------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+-| `/api/mobile/home`        | GET    | One round trip for the Home screen: account, `serverTime`, `lastConversation`, `nextBriefing` (derived from the real 07:00/20:00 Lagos schedule and the briefing rules; `enabled: false` when switched off), recent `notifications` from `nextvo_notification_log`.                     |
+-| `/api/mobile/settings`    | GET    | Current `incomingCallsEnabled`, `briefingsEnabled`, `morningEnabled`, `eveningEnabled`, `quietHours`, `ringSeconds`, `schedule`.                                                                                                                                                        |
+-| `/api/mobile/settings`    | PATCH  | Edit those settings on the existing tables (`nextvo_zenitsu_call_preferences`, `nextvo_notification_rules` `morning_briefing`/`evening_briefing`/`product_published`, and `addressAs` in the `zenitsu` `nextvo_store_settings` row). No new settings table. Reads back what was stored. |
+-| `/api/mobile/diagnostics` | GET    | Settings "test connection": database reachable + migration applied, AI providers configured, TTS configured, FCM configured. `?deep=1` also runs one tiny per-provider reachability check. No key is ever returned.                                                                     |
++| Route                     | Method | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                         |
++| ------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
++| `/api/mobile/home`        | GET    | One round trip for the Home screen: account, `serverTime`, `lastConversation`, `nextBriefing` (derived from the **owner's** hours on `nextvo_zenitsu_call_preferences` — 07:00/20:00 Lagos only as the default — and the briefing rules; `enabled: false` when switched off), recent `notifications` from `nextvo_notification_log`.                                                                                                            |
++| `/api/mobile/settings`    | GET    | Current `incomingCallsEnabled`, `briefingsEnabled`, `morningEnabled`, `eveningEnabled`, `quietHours`, `ringSeconds`, `schedule`.                                                                                                                                                                                                                                                                                                                |
++| `/api/mobile/settings`    | PATCH  | Edits the owner's own `nextvo_zenitsu_call_preferences` (incoming calls, ring length, daily cap, `morning_hour`/`evening_hour`, `briefings_enabled`/`morning_enabled`/`evening_enabled`) and `addressAs` in the `zenitsu` `nextvo_store_settings` row. **The global `nextvo_notification_rules` are returned read-only and never written here** — one admin's switch used to silence every other admin's briefings. Reads back what was stored. |
++| `/api/mobile/diagnostics` | GET    | Settings "test connection": database reachable + migration applied, AI providers configured, TTS configured, FCM configured. `?deep=1` also runs one tiny per-provider reachability check. No key is ever returned.                                                                                                                                                                                                                             |
+ 
+ ### 9.5 Error shape
+ 
+diff --git a/docs/ZENITSU_MIGRATIONS.md b/docs/ZENITSU_MIGRATIONS.md
+index dc318c0..42c8be4 100644
+--- a/docs/ZENITSU_MIGRATIONS.md
++++ b/docs/ZENITSU_MIGRATIONS.md
+@@ -34,10 +34,15 @@ application tests instead, not by these.
+ | 10  | `20261211140000_nextvo_zenitsu_knowledge.sql`             | 17    | additive                          |
+ | 11  | `20261215100000_nextvo_zenitsu_mobile.sql`                | 16    | additive + two widens + 1 replace |
+ | 12  | `20261218000000_nextvo_zenitsu_chat_idempotency.sql`      | 18    | additive                          |
++| 13  | `20261219000000_nextvo_mobile_reliability.sql`            | 19    | additive + one replace            |
++| 14  | `20261220000000_nextvo_call_history_filters.sql`          | 20    | replace; widens one signature     |
++| 15  | `20261221000000_nextvo_test_ring.sql`                     | 21    | additive                          |
+ 
+ Everything earlier than these is already in `main` and should already be applied. These
+-ten files assume the schema as it stands after `20261206140000_nextvo_zenitsu_agent.sql`,
+-and each assumes the one before it.
++files assume the schema as it stands after `20261206140000_nextvo_zenitsu_agent.sql`,
++and each assumes the one before it. File 13 reuses the preferences table file 7 owns,
++file 14 replaces a function file 11 created, and file 15 needs the call tables from
++files 5 and 7.
+ 
+ **File 8 fixes file 7 and must be applied after it.** File 7's trigger was
+ `before update of active`, which never fires when a product is inserted already active —
+@@ -639,3 +644,104 @@ the screen reverts to retrying exactly as before.
+ - No service-role key, credential or environment value.
+ - No backfill that rewrites existing financial records. The `message_count` backfill in
+   Stage 1 only recomputes a cache from rows that are already there.
++
++---
++
++## Stage 19 — `20261219000000_nextvo_mobile_reliability.sql`
++
++Briefing delivery that cannot be lost between cron runs, reminders the assistant can
++schedule that ring from the server rather than the phone, and per-owner briefing hours.
++Additive and non-destructive: nothing is dropped except the replaced
++`nextvo_dispatch_briefing_call`, whose signature is unchanged.
++
++| Object                                                           | Kind      | Holds                                                                                                                                                                                                                                                                           |
++| ---------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
++| `nextvo_mobile_briefings`                                        | new table | One row per owner per kind per Lagos day, with a validated state machine: `SCHEDULED → GENERATED → DELIVERY_PENDING → DELIVERED/EXPIRED → RECOVERY_PENDING → RECOVERED → HANDLED`. Unique on `admin_id + kind + for_date`, so a cron retry is idempotent.                       |
++| `nextvo_mobile_reminders`                                        | new table | One due reminder per row (`due_at`, `scheduled/claimed/ringing/completed/cancelled/failed`, optional `client_key` for idempotency). **Select-only for the client**: there is no insert grant, because a reminder that can ring the phone must be created by a definer function. |
++| `nextvo_reminder_create(...)`                                    | function  | Creates or returns an existing reminder for the caller. Clamps a past due time to now + 1 minute, refuses anything more than 7 days out, and honours `client_key` so a repeated tool call does not double-ring.                                                                 |
++| `nextvo_reminder_cancel(uuid)`                                   | function  | Cancels a reminder the caller owns; already-completed and cancelled rows are left alone.                                                                                                                                                                                        |
++| `nextvo_dispatch_due_reminders()`                                | function  | Service-role only (`Execute` revoked from `authenticated`). Claims due rows with `for update skip locked`, reuses the existing preferences, daily ceiling and one-ring rule, and returns `ringing` / `suppressed` / `deferred` counts.                                          |
++| `nextvo_sync_reminder_on_call()` + trigger                       | trigger   | A finished call marks its own reminder completed, so a reminder answered by an incoming call cannot ring again.                                                                                                                                                                 |
++| `nextvo_briefing_upsert/mark/history`, `nextvo_reminder_history` | functions | State transitions are validated here rather than trusted to the caller; `GENERATED → DELIVERED` is refused because skipping `DELIVERY_PENDING` would hide a delivery that never happened.                                                                                       |
++| five columns on `nextvo_zenitsu_call_preferences`                | column    | `morning_hour`, `evening_hour` (defaults 7 and 20, Lagos) plus `briefings_enabled`, `morning_enabled`, `evening_enabled`. Existing rows read as enabled at the default hours; no backfill is needed.                                                                            |
++
++**One replace, same signature.** `nextvo_dispatch_briefing_call(text, text, text)` now
++honours those columns before it rings: an owner with briefings off, or outside their
++window, is skipped exactly as an owner with no device is. Because the signature is
++unchanged, the existing cron keeps working before and after this file.
++
++**A defect this file fixed.** The mobile settings route was writing the owner's briefing
++toggles into `nextvo_notification_rules`, which is **global** — one admin's switch silenced
++every other admin's briefing, and put quiet hours onto `product_published`. The route now
++upserts only `nextvo_zenitsu_call_preferences` on `admin_id`; the global WhatsApp rule is
++returned read-only.
++
++**Rollback.** `supabase/migrations/down/20261219000000_nextvo_mobile_reliability.down.sql`
++drops both tables, both triggers, every function above and the five preference columns, and
++restores the original `nextvo_dispatch_briefing_call` body. It is exercised by
++`tests/sql/db-reminders.test.ts`: apply → roll back → assert gone → re-apply.
++
++**Grants.** `nextvo_mobile_briefings` is `select` only for `authenticated` (writes go
++through the definer functions). `nextvo_mobile_reminders` is revoked from `anon` and
++`authenticated` except `select`, and `nextvo_dispatch_due_reminders` has `Execute` revoked
++from `authenticated` — a client can never ring its own phone on a schedule it invented.
++
++---
++
++## Stage 20 — `20261220000000_nextvo_call_history_filters.sql`
++
++Replaces `nextvo_call_history_mobile` with a five-parameter signature that takes
++`p_direction` and `p_status` alongside the existing search, limit and offset.
++
++The old function paged over the owner's whole history and left the client to filter the
++page it received. The page is capped at 100 rows, so a client-side filter was never a
++filter on history: the Call history screen's "Missed" chip could only speak about the
++calls that happened to sit in the window it was handed, and an empty result meant "none
++in this page", which the screen reported as "no missed calls".
++
++The filters therefore live where the scoping already lives — inside the function, before
++`limit`/`offset` — so a filtered page is a page of matches drawn from the full history.
++An unknown direction or status returns no rows rather than every row, so a typo in a
++client can never widen a filtered list back into the unfiltered one. The old
++three-parameter signature is dropped rather than overloaded, so there is one
++implementation of the scoping, the search and the filters to keep in step.
++
++**Signature change, not a behaviour change.** The function still returns the same
++columns, still scopes on `auth.uid()` and still re-checks `nextvo_is_admin()` inside
++Postgres. `revoke`/`grant` are repeated against the new argument list; the old grants
++disappear with the old signature.
++
++**Rollback.** `supabase/migrations/down/20261220000000_nextvo_call_history_filters.down.sql`
++drops the five-parameter function and restores the original three-parameter one, so a
++rollback of this file alone still leaves the Call history screen working. The rollback
++for file 11 drops both signatures, because it has to leave no history function behind
++after a full rollback of file 11.
++
++---
++
++## Stage 21 — `20261221000000_nextvo_test_ring.sql`
++
++`nextvo_test_ring(p_reason text) returns uuid` — a ring the owner asks for himself from
++the app's Settings, so "incoming calls are on" stops being a claim he cannot verify until
++a product event happens days later.
++
++It builds the same row the event dispatcher builds: a `ringing` session with
++`direction = 'incoming'`, an `opening_message` addressed with the same salutation rule,
++and `ring_expires_at` set from the owner's `ring_seconds`. The phone's existing poll, the
++full-screen notification and the answer/decline screen therefore exercise the production
++path rather than a preview that could drift away from it.
++
++Every decision stays in Postgres, where the dispatcher makes it: the caller's identity is
++`auth.uid()` and never the request body; the incoming-calls switch must be on; there is
++already one live call; and the per-owner daily ceiling has not been reached. A refusal is
++raised as a message the route turns into a `409`, because a refused test is information
++("incoming calls are off"), not a server fault.
++
++The function is `security definer` because the owner has no `INSERT` grant on
++`nextvo_call_sessions` by design — a client that could insert a session could invent a
++call.
++
++**Rollback.** `supabase/migrations/down/20261221000000_nextvo_test_ring.down.sql` drops
++the function only. Any session it created stays: a call that already rang is history, and
++deleting history during a rollback would make the Call history screen disagree with what
++the owner saw.
 diff --git a/src/app/api/cron/briefing/route.ts b/src/app/api/cron/briefing/route.ts
 index 2011a05..a92cb00 100644
 --- a/src/app/api/cron/briefing/route.ts
@@ -292,6 +513,142 @@ index 0af40ee..0c4e21d 100644
      });
    } catch (error) {
      console.error("[mobile/calls/dispatch] failed", { message: (error as Error).message.slice(0, 200) });
+diff --git a/src/app/api/mobile/calls/history/route.ts b/src/app/api/mobile/calls/history/route.ts
+index 0bd2ed3..8af0fdc 100644
+--- a/src/app/api/mobile/calls/history/route.ts
++++ b/src/app/api/mobile/calls/history/route.ts
+@@ -1,3 +1,4 @@
++import { z } from "zod";
+ import { json, requireMobileAdmin } from "@/lib/server/mobile/auth";
+ import { mobileListQuery } from "@/lib/server/mobile/validation";
+ 
+@@ -8,7 +9,27 @@ import { mobileListQuery } from "@/lib/server/mobile/validation";
+  * re-checks admin rights inside Postgres, so a bug here cannot widen what comes back.
+  * The response includes direction (incoming/outgoing), status (including missed,
+  * declined and failed), timestamps and the stored summary for each call.
++ *
++ * `direction` and `status` are pushed into the same function rather than applied to the
++ * page it returns: filtering a page is not filtering history, because the page is a
++ * window over the most recent rows and a filter that sees only that window cannot say
++ * anything about the calls outside it. The database filters first and pages over the
++ * matches, so an empty result means "none of those", not "none of those in this page".
++ */
++
++const CALL_DIRECTIONS = ["incoming", "outgoing"] as const;
++const CALL_STATUSES = ["ringing", "connecting", "active", "ended", "failed", "declined", "missed"] as const;
++
++/**
++ * The shared list query plus the two call filters. They are enumerated rather than
++ * passed through: an unrecognised value reaching Postgres makes the function return
++ * nothing, which is the safe answer but reports a client typo as "no calls", so it is
++ * refused here with a 400 instead.
+  */
++const historyQuery = mobileListQuery.extend({
++  direction: z.enum(CALL_DIRECTIONS).optional(),
++  status: z.enum(CALL_STATUSES).optional(),
++});
+ 
+ export const runtime = "nodejs";
+ export const dynamic = "force-dynamic";
+@@ -17,12 +38,15 @@ export async function GET(request: Request) {
+   const context = await requireMobileAdmin(request);
+   if ("response" in context) return context.response;
+ 
+-  let parsed: ReturnType<typeof mobileListQuery.parse>;
++  const params = new URL(request.url).searchParams;
++  let parsed: ReturnType<typeof historyQuery.parse>;
+   try {
+-    parsed = mobileListQuery.parse({
+-      q: new URL(request.url).searchParams.get("q") ?? undefined,
+-      limit: new URL(request.url).searchParams.get("limit") ?? undefined,
+-      offset: new URL(request.url).searchParams.get("offset") ?? undefined,
++    parsed = historyQuery.parse({
++      q: params.get("q") ?? undefined,
++      limit: params.get("limit") ?? undefined,
++      offset: params.get("offset") ?? undefined,
++      direction: params.get("direction") ?? undefined,
++      status: params.get("status") ?? undefined,
+     });
+   } catch {
+     return json({ error: "That search is not valid." }, 400);
+@@ -37,6 +61,8 @@ export async function GET(request: Request) {
+     p_query: parsed.q ?? null,
+     p_limit: parsed.limit,
+     p_offset: parsed.offset,
++    p_direction: parsed.direction ?? null,
++    p_status: parsed.status ?? null,
+   });
+   if (error) {
+     console.error("[mobile/calls/history] failed", { code: error.code, message: error.message });
+@@ -44,7 +70,7 @@ export async function GET(request: Request) {
+     return json(
+       {
+         error: missing
+-          ? "Call history is not set up. Apply supabase/migrations/20261215100000_nextvo_zenitsu_mobile.sql."
++          ? "Call history is not set up. Apply supabase/migrations/20261215100000_nextvo_zenitsu_mobile.sql and 20261220000000_nextvo_call_history_filters.sql."
+           : "Call history could not be loaded.",
+       },
+       500,
+@@ -71,5 +97,7 @@ export async function GET(request: Request) {
+     calls,
+     hasMore: calls.length === parsed.limit,
+     query: parsed.q ?? null,
++    direction: parsed.direction ?? null,
++    status: parsed.status ?? null,
+   });
+ }
+diff --git a/src/app/api/mobile/calls/test-ring/route.ts b/src/app/api/mobile/calls/test-ring/route.ts
+new file mode 100644
+index 0000000..25a529e
+--- /dev/null
++++ b/src/app/api/mobile/calls/test-ring/route.ts
+@@ -0,0 +1,46 @@
++import { json, requireMobileAdmin } from "@/lib/server/mobile/auth";
++
++/**
++ * POST /api/mobile/calls/test-ring — ring this phone on demand from Settings.
++ *
++ * The button exists because "incoming calls are on" is a claim the owner cannot verify
++ * until a real product event happens, which may be days away. This creates the same
++ * `ringing` session the event dispatcher creates, so the phone's poll, the full-screen
++ * notification and the answer/decline screen are exercised on the production path
++ * rather than on a preview that could drift away from it.
++ *
++ * Everything that decides whether the ring may happen lives in nextvo_test_ring: the
++ * incoming-calls switch, one ring at a time, the daily ceiling and the owner's
++ * identity. This route only carries the caller's token to it and translates a refusal
++ * into a message the Settings screen can show, because a refused test is information
++ * ("incoming calls are off"), not a server fault.
++ */
++
++export const runtime = "nodejs";
++export const dynamic = "force-dynamic";
++
++export async function POST(request: Request) {
++  const context = await requireMobileAdmin(request);
++  if ("response" in context) return context.response;
++
++  const { data, error } = await context.supabase.rpc("nextvo_test_ring", {
++    p_reason: "Test incoming call",
++  });
++
++  if (error) {
++    console.error("[mobile/calls/test-ring] failed", { code: error.code, message: error.message });
++    const refused = error.message.includes("switched off") || error.message.includes("daily call limit");
++    if (refused) return json({ error: error.message }, 409);
++    const missing = /does not exist|not find the function/i.test(error.message);
++    return json(
++      {
++        error: missing
++          ? "The test call is not set up. Apply supabase/migrations/20261221000000_nextvo_test_ring.sql."
++          : "The test call could not be placed.",
++      },
++      missing ? 500 : 502,
++    );
++  }
++
++  return json({ callId: data ?? null, ringing: true }, 201);
++}
 diff --git a/src/app/api/mobile/chat/route.ts b/src/app/api/mobile/chat/route.ts
 index 6d60a77..d574fee 100644
 --- a/src/app/api/mobile/chat/route.ts
@@ -2549,6 +2906,226 @@ index 0000000..d662cd0
 +$remhist$;
 +revoke all on function public.nextvo_reminder_history(integer,boolean) from public, anon;
 +grant execute on function public.nextvo_reminder_history(integer,boolean) to authenticated;
+diff --git a/supabase/migrations/20261220000000_nextvo_call_history_filters.sql b/supabase/migrations/20261220000000_nextvo_call_history_filters.sql
+new file mode 100644
+index 0000000..4d4c1e2
+--- /dev/null
++++ b/supabase/migrations/20261220000000_nextvo_call_history_filters.sql
+@@ -0,0 +1,92 @@
++-- Server-side direction and status filters for the phone's call history.
++--
++-- The old signature paged over the whole of the owner's history and left the client to
++-- filter the page it received. With the page capped at 100 rows that is not a filter on
++-- history: the "Missed" chip could only ever speak about the calls that happened to sit
++-- in the window it was handed, and an empty result meant "none in this page", which the
++-- screen then reported as "no missed calls".
++--
++-- The filters belong where the scoping already lives — inside the function, before
++-- limit/offset — so a filtered page is a page of matches drawn from the full history.
++-- The old three-parameter function is replaced rather than overloaded, so there is one
++-- implementation of the scoping, the search and now the filters to keep in step.
++
++drop function if exists public.nextvo_call_history_mobile(text, integer, integer);
++
++create or replace function public.nextvo_call_history_mobile(
++  p_query text default null,
++  p_limit integer default 30,
++  p_offset integer default 0,
++  p_direction text default null,
++  p_status text default null
++)
++returns table(
++  id uuid,
++  status text,
++  direction text,
++  transport text,
++  started_at timestamptz,
++  ended_at timestamptz,
++  ended_reason text,
++  ring_reason text,
++  note text,
++  turn_count bigint,
++  opening_line text,
++  summary text,
++  follow_ups jsonb
++)
++language plpgsql
++stable
++security definer
++set search_path = pg_catalog, public
++as $mobile_history$
++declare
++  v_limit integer := least(greatest(coalesce(p_limit, 30), 1), 100);
++  v_offset integer := greatest(coalesce(p_offset, 0), 0);
++  v_query text := nullif(trim(coalesce(p_query, '')), '');
++  v_direction text := nullif(trim(coalesce(p_direction, '')), '');
++  v_status text := nullif(trim(coalesce(p_status, '')), '');
++begin
++  if not public.nextvo_is_admin() then
++    raise exception 'Administrator access required' using errcode = '42501';
++  end if;
++
++  -- An unknown value matches nothing rather than everything: a typo in the client
++  -- must never widen a filtered list back into the unfiltered one.
++  if v_direction is not null and v_direction not in ('incoming', 'outgoing') then
++    return;
++  end if;
++  if v_status is not null and v_status not in
++     ('ringing', 'connecting', 'active', 'ended', 'failed', 'declined', 'missed') then
++    return;
++  end if;
++
++  return query
++    select s.id, s.status, s.direction, s.transport, s.started_at, s.ended_at, s.ended_reason,
++           s.ring_reason, s.note,
++           (select count(*) from public.nextvo_call_turns t where t.session_id = s.id),
++           (select t.content from public.nextvo_call_turns t
++             where t.session_id = s.id order by t.seq limit 1),
++           sum.summary,
++           coalesce(sum.follow_ups, '[]'::jsonb)
++    from public.nextvo_call_sessions s
++    left join public.nextvo_call_summaries sum on sum.session_id = s.id
++    where s.admin_id = auth.uid()
++      and (v_direction is null or s.direction = v_direction)
++      and (v_status is null or s.status = v_status)
++      and (
++        v_query is null
++        or coalesce(s.note, '') ilike '%' || v_query || '%'
++        or coalesce(s.ring_reason, '') ilike '%' || v_query || '%'
++        or coalesce(sum.summary, '') ilike '%' || v_query || '%'
++        or exists (
++          select 1 from public.nextvo_call_turns t
++          where t.session_id = s.id and t.content ilike '%' || v_query || '%'
++        )
++      )
++    order by s.started_at desc
++    limit v_limit offset v_offset;
++end;
++$mobile_history$;
++revoke all on function public.nextvo_call_history_mobile(text,integer,integer,text,text) from public, anon;
++grant execute on function public.nextvo_call_history_mobile(text,integer,integer,text,text) to authenticated;
+diff --git a/supabase/migrations/20261221000000_nextvo_test_ring.sql b/supabase/migrations/20261221000000_nextvo_test_ring.sql
+new file mode 100644
+index 0000000..7720dc9
+--- /dev/null
++++ b/supabase/migrations/20261221000000_nextvo_test_ring.sql
+@@ -0,0 +1,100 @@
++-- A ring the owner asks for himself: Settings → "Test incoming call".
++--
++-- It builds the same row an event-driven ring builds — a `ringing` session with an
++-- expiry and an opening line — so the phone's existing poll, the full-screen
++-- notification and the answer/decline screen all exercise the production path. A
++-- preview that inserted nothing would prove nothing: the thing worth testing is the
++-- one the dispatcher actually produces.
++--
++-- The caller's identity comes from auth.uid(), never from the request body, and the
++-- function is definer because the owner has no INSERT on nextvo_call_sessions by
++-- design — a client that could insert a session could invent a call.
++
++create or replace function public.nextvo_test_ring(p_reason text default null)
++returns uuid
++language plpgsql
++security definer
++set search_path = pg_catalog, public
++as $test_ring$
++declare
++  v_prefs public.nextvo_zenitsu_call_preferences;
++  v_live uuid;
++  v_calls_today integer;
++  v_id uuid;
++  v_address text;
++  v_message text;
++  v_reason text := nullif(trim(coalesce(p_reason, '')), '');
++  v_lagos_day date := (now() at time zone 'Africa/Lagos')::date;
++begin
++  if not public.nextvo_is_admin() then
++    raise exception 'Administrator access required' using errcode = '42501';
++  end if;
++
++  insert into public.nextvo_zenitsu_call_preferences (admin_id) values (auth.uid())
++  on conflict (admin_id) do nothing;
++  select * into v_prefs
++    from public.nextvo_zenitsu_call_preferences
++   where admin_id = auth.uid();
++
++  -- The same switch the event dispatcher obeys. A phone whose incoming calls are off
++  -- must not ring for a test either, or the button would report a state the real path
++  -- would never reach.
++  if not v_prefs.event_calls_enabled then
++    raise exception 'Incoming calls are switched off for this phone' using errcode = 'P0001';
++  end if;
++
++  -- One ring at a time, exactly as the dispatcher enforces.
++  select id into v_live
++    from public.nextvo_call_sessions
++   where admin_id = auth.uid()
++     and status in ('ringing', 'connecting', 'active')
++   order by started_at desc
++   limit 1;
++
++  if v_live is not null then
++    return v_live;
++  end if;
++
++  -- The per-owner ceiling, counted over the same statuses the dispatcher counts.
++  select count(*) into v_calls_today
++    from public.nextvo_call_sessions
++   where admin_id = auth.uid()
++     and direction = 'incoming'
++     and status in ('ringing', 'connecting', 'active', 'ended', 'declined', 'missed')
++     and (started_at at time zone 'Africa/Lagos')::date = v_lagos_day;
++
++  if v_calls_today >= v_prefs.max_calls_per_day then
++    raise exception 'The daily call limit has been reached' using errcode = 'P0001';
++  end if;
++
++  -- The salutation comes from the owner's settings when it is set, and is "Sir"
++  -- otherwise — the same rule the event dispatcher uses, so the test call sounds like
++  -- a real one rather than like a different feature.
++  select nullif(trim(s.value->>'addressAs'), '')
++    into v_address
++    from public.nextvo_store_settings s
++   where s.key = 'zenitsu';
++
++  v_message := format(
++    '%s, this is a test call placed from your phone''s settings. Nothing has happened on the storefront. I only wanted you to hear the ring and see the screen, so you know a real call will look like this. Say anything to end the call.',
++    coalesce(v_address, 'Sir')
++  );
++
++  insert into public.nextvo_call_sessions (
++    admin_id, status, direction, ring_reason, opening_message, ring_expires_at
++  ) values (
++    auth.uid(),
++    'ringing',
++    'incoming',
++    coalesce(v_reason, 'Test incoming call'),
++    v_message,
++    now() + (v_prefs.ring_seconds || ' seconds')::interval
++  )
++  returning id into v_id;
++
++  return v_id;
++end;
++$test_ring$;
++
++revoke all on function public.nextvo_test_ring(text) from public, anon;
++grant execute on function public.nextvo_test_ring(text) to authenticated;
+diff --git a/supabase/migrations/down/20261215100000_nextvo_zenitsu_mobile.down.sql b/supabase/migrations/down/20261215100000_nextvo_zenitsu_mobile.down.sql
+index 4049a63..3e99e1b 100644
+--- a/supabase/migrations/down/20261215100000_nextvo_zenitsu_mobile.down.sql
++++ b/supabase/migrations/down/20261215100000_nextvo_zenitsu_mobile.down.sql
+@@ -13,7 +13,11 @@
+ begin;
+ 
+ drop function if exists public.nextvo_call_detail(uuid);
++-- Both signatures: 20261220000000 replaced the three-parameter function with the
++-- filtered one, so a rollback that dropped only the original would leave it behind and
++-- the "functions should be gone" assertion in db-mobile.test.ts would be wrong.
+ drop function if exists public.nextvo_call_history_mobile(text,integer,integer);
++drop function if exists public.nextvo_call_history_mobile(text,integer,integer,text,text);
+ drop function if exists public.nextvo_dispatch_briefing_call(text,text,text);
+ 
+ drop trigger if exists nextvo_call_events_record on public.nextvo_call_sessions;
 diff --git a/supabase/migrations/down/20261219000000_nextvo_mobile_reliability.down.sql b/supabase/migrations/down/20261219000000_nextvo_mobile_reliability.down.sql
 new file mode 100644
 index 0000000..374dacb
@@ -2697,8 +3274,92 @@ index 0000000..374dacb
 +  drop column if exists morning_hour;
 +
 +commit;
+diff --git a/supabase/migrations/down/20261220000000_nextvo_call_history_filters.down.sql b/supabase/migrations/down/20261220000000_nextvo_call_history_filters.down.sql
+new file mode 100644
+index 0000000..404db93
+--- /dev/null
++++ b/supabase/migrations/down/20261220000000_nextvo_call_history_filters.down.sql
+@@ -0,0 +1,67 @@
++-- Reverses 20261220000000: the direction and status filters come out and the original
++-- three-parameter function goes back, so a rollback of this migration alone still leaves
++-- the Call history screen working rather than leaving no history function at all.
++
++drop function if exists public.nextvo_call_history_mobile(text, integer, integer, text, text);
++
++create or replace function public.nextvo_call_history_mobile(
++  p_query text default null,
++  p_limit integer default 30,
++  p_offset integer default 0
++)
++returns table(
++  id uuid,
++  status text,
++  direction text,
++  transport text,
++  started_at timestamptz,
++  ended_at timestamptz,
++  ended_reason text,
++  ring_reason text,
++  note text,
++  turn_count bigint,
++  opening_line text,
++  summary text,
++  follow_ups jsonb
++)
++language plpgsql
++stable
++security definer
++set search_path = pg_catalog, public
++as $mobile_history$
++declare
++  v_limit integer := least(greatest(coalesce(p_limit, 30), 1), 100);
++  v_offset integer := greatest(coalesce(p_offset, 0), 0);
++  v_query text := nullif(trim(coalesce(p_query, '')), '');
++begin
++  if not public.nextvo_is_admin() then
++    raise exception 'Administrator access required' using errcode = '42501';
++  end if;
++
++  return query
++    select s.id, s.status, s.direction, s.transport, s.started_at, s.ended_at, s.ended_reason,
++           s.ring_reason, s.note,
++           (select count(*) from public.nextvo_call_turns t where t.session_id = s.id),
++           (select t.content from public.nextvo_call_turns t
++             where t.session_id = s.id order by t.seq limit 1),
++           sum.summary,
++           coalesce(sum.follow_ups, '[]'::jsonb)
++    from public.nextvo_call_sessions s
++    left join public.nextvo_call_summaries sum on sum.session_id = s.id
++    where s.admin_id = auth.uid()
++      and (
++        v_query is null
++        or coalesce(s.note, '') ilike '%' || v_query || '%'
++        or coalesce(s.ring_reason, '') ilike '%' || v_query || '%'
++        or coalesce(sum.summary, '') ilike '%' || v_query || '%'
++        or exists (
++          select 1 from public.nextvo_call_turns t
++          where t.session_id = s.id and t.content ilike '%' || v_query || '%'
++        )
++      )
++    order by s.started_at desc
++    limit v_limit offset v_offset;
++end;
++$mobile_history$;
++revoke all on function public.nextvo_call_history_mobile(text,integer,integer) from public, anon;
++grant execute on function public.nextvo_call_history_mobile(text,integer,integer) to authenticated;
+diff --git a/supabase/migrations/down/20261221000000_nextvo_test_ring.down.sql b/supabase/migrations/down/20261221000000_nextvo_test_ring.down.sql
+new file mode 100644
+index 0000000..5e05f05
+--- /dev/null
++++ b/supabase/migrations/down/20261221000000_nextvo_test_ring.down.sql
+@@ -0,0 +1,5 @@
++-- Removes the on-demand ring. Any session it created stays: a call that already rang
++-- is history, and deleting history as part of a rollback would make the Call history
++-- screen disagree with what the owner saw.
++
++drop function if exists public.nextvo_test_ring(text);
 diff --git a/tests/mobile-backend.test.ts b/tests/mobile-backend.test.ts
-index f4833d9..bd57be6 100644
+index f4833d9..ce005d2 100644
 --- a/tests/mobile-backend.test.ts
 +++ b/tests/mobile-backend.test.ts
 @@ -28,6 +28,8 @@ import {
@@ -2710,7 +3371,15 @@ index f4833d9..bd57be6 100644
  import {
    buildSummaryMessages,
    generateCallSummary,
-@@ -76,6 +78,11 @@ test("the mobile backend exposes the routes the app needs", () => {
+@@ -67,6 +69,7 @@ test("the mobile backend exposes the routes the app needs", () => {
+     "src/app/api/mobile/calls/ring/route.ts",
+     "src/app/api/mobile/calls/turn/route.ts",
+     "src/app/api/mobile/calls/history/route.ts",
++    "src/app/api/mobile/calls/test-ring/route.ts",
+     "src/app/api/mobile/calls/[id]/route.ts",
+     "src/app/api/mobile/calls/[id]/summary/route.ts",
+     "src/app/api/mobile/calls/dispatch/route.ts",
+@@ -76,11 +79,39 @@ test("the mobile backend exposes the routes the app needs", () => {
      "src/app/api/mobile/approvals/route.ts",
      "src/app/api/mobile/approvals/[id]/decide/route.ts",
      "src/app/api/mobile/speak/route.ts",
@@ -2722,7 +3391,35 @@ index f4833d9..bd57be6 100644
    ]) {
      assert.ok(MOBILE_ROUTES.includes(route), `${route} is missing`);
    }
-@@ -868,6 +875,39 @@ test("mobile chat reuses the web chat engine and its permissions, with bearer au
+ });
+ 
++test("call history filters are evaluated by the database, not over a page in the route", () => {
++  const source = read("src/app/api/mobile/calls/history/route.ts");
++  // Both filters travel as named RPC arguments, so nextvo_call_history_mobile can apply
++  // them before limit/offset. Filtering the returned page would only ever speak about
++  // the rows that happened to be in the window, and an empty page would be reported as
++  // an empty history.
++  assert.match(source, /p_direction/, "direction is passed to the database");
++  assert.match(source, /p_status/, "status is passed to the database");
++  assert.match(source, /z\.enum\(CALL_DIRECTIONS\)/, "direction is enumerated before it is trusted");
++  assert.match(source, /z\.enum\(CALL_STATUSES\)/, "status is enumerated before it is trusted");
++  assert.ok(!/\.filter\(/.test(source), "the route does not post-filter the rows it receives");
++});
++
++test("the test-call route rings through the database and only reports a refusal", () => {
++  const source = read("src/app/api/mobile/calls/test-ring/route.ts");
++  assert.match(source, /nextvo_test_ring/, "the ring is created by the database function");
++  assert.match(source, /requireMobileAdmin\(/, "the caller is identified first");
++  // Whether the ring may happen - the switch, one ring at a time, the daily ceiling and
++  // the caller's identity - is decided in Postgres, where the real dispatcher decides
++  // it, so the button cannot report a state the real path would refuse.
++  assert.ok(!/nextvo_call_sessions/.test(source), "the route does not insert a session itself");
++});
++
+ test("every mobile route except sign-in/refresh requires an administrator bearer token", () => {
+   const publicRoutes = new Set(["src/app/api/mobile/auth/login/route.ts", "src/app/api/mobile/auth/refresh/route.ts"]);
+   for (const route of MOBILE_ROUTES) {
+@@ -868,6 +899,39 @@ test("mobile chat reuses the web chat engine and its permissions, with bearer au
    assert.match(source, /budget_exhausted".*429|429.*budget_exhausted/);
  });
  
@@ -2762,7 +3459,7 @@ index f4833d9..bd57be6 100644
  test("mobile approvals only decide pending requests, and only with the owner's own token", () => {
    const list = codeOnly(read("src/app/api/mobile/approvals/route.ts"));
    assert.match(list, /requireMobileAdmin\(/);
-@@ -890,6 +930,18 @@ test("mobile approvals only decide pending requests, and only with the owner's o
+@@ -890,6 +954,18 @@ test("mobile approvals only decide pending requests, and only with the owner's o
    assert.match(decide, /409/);
  });
  
@@ -2781,7 +3478,7 @@ index f4833d9..bd57be6 100644
  test("mobile conversations and speak keep the same ownership and caps as the web routes", () => {
    const list = codeOnly(read("src/app/api/mobile/conversations/route.ts"));
    assert.match(list, /requireMobileAdmin\(/);
-@@ -915,3 +967,157 @@ test("the middleware lets bearer-authenticated mobile routes through without a c
+@@ -915,3 +991,157 @@ test("the middleware lets bearer-authenticated mobile routes through without a c
    // The bypass is for /api/mobile only; admin pages remain protected by the cookie rule.
    assert.match(source, /PROTECTED_PATHS/);
  });
@@ -2939,6 +3636,133 @@ index f4833d9..bd57be6 100644
 +  const helper = codeOnly(read("src/lib/server/mobile/test-push.ts"));
 +  assert.ok(!/console\.log/.test(helper), "no logging of anything that could carry a token");
 +});
+diff --git a/tests/sql/db-mobile.test.ts b/tests/sql/db-mobile.test.ts
+index cbbf619..1604e9e 100644
+--- a/tests/sql/db-mobile.test.ts
++++ b/tests/sql/db-mobile.test.ts
+@@ -306,6 +306,122 @@ test("mobile history includes direction, transport and the summary, scoped to th
+   assert.equal(theirs.length, 0, "another admin's search sees nothing");
+ });
+ 
++// -------------------------------------------------------------------------------------
++// Direction and status are filtered in the database, before the page is cut
++// -------------------------------------------------------------------------------------
++
++test("history filters by direction and status in the database, not in the page", async () => {
++  await closeAllCalls();
++
++  // An outgoing call the owner started and ended himself, and an incoming call that
++  // expired unanswered. Neither row is created through a filter, so the assertions
++  // below are about the filter rather than about how the row was made.
++  const [outbound] = await asAdmin<{ id: string }>("select * from public.nextvo_call_start_mobile(null)");
++  await asAdmin("select * from public.nextvo_call_end($1,'owner')", [outbound.id]);
++  const [inbound] = await h.raw<{ id: string }>(
++    `insert into public.nextvo_call_sessions (admin_id, status, direction, ring_expires_at)
++     values ($1, 'missed', 'incoming', now() - interval '1 minute') returning id`,
++    [ADMIN],
++  );
++
++  const all = await asAdmin<{ id: string; direction: string; status: string }>(
++    "select * from public.nextvo_call_history_mobile(null, 100, 0, null, null)",
++  );
++  const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
++
++  const outgoing = await asAdmin<{ id: string; direction: string }>(
++    "select * from public.nextvo_call_history_mobile(null, 100, 0, 'outgoing', null)",
++  );
++  assert.deepEqual(
++    ids(outgoing),
++    ids(all.filter((row) => row.direction === "outgoing")),
++    "the direction filter returns exactly the outgoing rows",
++  );
++  assert.ok(!outgoing.some((row) => row.id === inbound.id), "a missed incoming call is not outgoing");
++
++  const missed = await asAdmin<{ id: string; status: string }>(
++    "select * from public.nextvo_call_history_mobile(null, 100, 0, null, 'missed')",
++  );
++  assert.deepEqual(
++    ids(missed),
++    ids(all.filter((row) => row.status === "missed")),
++    "the status filter returns exactly the missed rows",
++  );
++  assert.ok(
++    missed.some((row) => row.id === inbound.id),
++    "the unanswered incoming call is missed",
++  );
++
++  const both = await asAdmin<{ id: string }>(
++    "select * from public.nextvo_call_history_mobile(null, 100, 0, 'incoming', 'missed')",
++  );
++  assert.deepEqual(
++    ids(both),
++    ids(all.filter((row) => row.direction === "incoming" && row.status === "missed")),
++    "direction and status are combined in the database, so the page is cut after the filter",
++  );
++
++  const unknownDirection = await asAdmin<{ id: string }>(
++    "select * from public.nextvo_call_history_mobile(null, 100, 0, 'sideways', null)",
++  );
++  assert.equal(unknownDirection.length, 0, "an unknown direction matches nothing rather than everything");
++
++  const unknownStatus = await asAdmin<{ id: string }>(
++    "select * from public.nextvo_call_history_mobile(null, 100, 0, null, 'vanishing')",
++  );
++  assert.equal(unknownStatus.length, 0, "an unknown status matches nothing rather than everything");
++});
++
++// -------------------------------------------------------------------------------------
++// Settings can ring the owner's own phone on the production path
++// -------------------------------------------------------------------------------------
++
++test("the owner can ring his own phone, and the incoming-calls switch still governs it", async () => {
++  await closeAllCalls();
++
++  const [first] = await asAdmin<{ nextvo_test_ring: string }>("select public.nextvo_test_ring(null)");
++  assert.ok(first.nextvo_test_ring, "a ring was created");
++
++  const [row] = await h.raw<{ status: string; direction: string; ring_expires_at: string; ring_reason: string }>(
++    `select status, direction, ring_expires_at, ring_reason
++       from public.nextvo_call_sessions where id = $1`,
++    [first.nextvo_test_ring],
++  );
++  assert.equal(row.status, "ringing", "the session is in the state the phone polls for");
++  assert.equal(row.direction, "incoming", "and it reads as an incoming call");
++  assert.equal(row.ring_reason, "Test incoming call");
++  assert.ok(new Date(row.ring_expires_at).getTime() > Date.now(), "the ring has not expired yet");
++
++  const [again] = await asAdmin<{ nextvo_test_ring: string }>("select public.nextvo_test_ring(null)");
++  assert.equal(again.nextvo_test_ring, first.nextvo_test_ring, "one ring at a time: the live one is returned");
++
++  // With incoming calls switched off the button must not ring, because it would report
++  // a state the real dispatcher would never produce.
++  await closeAllCalls();
++  await h.raw("update public.nextvo_zenitsu_call_preferences set event_calls_enabled = false where admin_id = $1", [
++    ADMIN,
++  ]);
++  await assert.rejects(
++    () => asAdmin<{ nextvo_test_ring: string }>("select public.nextvo_test_ring(null)"),
++    /switched off/i,
++  );
++  await h.raw("update public.nextvo_zenitsu_call_preferences set event_calls_enabled = true where admin_id = $1", [
++    ADMIN,
++  ]);
++
++  // The ring belongs to whoever asked, never to a phone that happened to be signed in.
++  await closeAllCalls();
++  const [other] = await asAdminB<{ nextvo_test_ring: string }>("select public.nextvo_test_ring(null)");
++  const [otherRow] = await h.raw<{ admin_id: string }>(
++    "select admin_id from public.nextvo_call_sessions where id = $1",
++    [other.nextvo_test_ring],
++  );
++  assert.equal(otherRow.admin_id, ADMIN_B, "the call is filed against the caller");
++
++  // A signed-in non-admin cannot ring anything.
++  await assert.rejects(() => asCustomer("select public.nextvo_test_ring(null)"), /Administrator/i);
++});
++
+ test("call detail returns the transcript and summary, and null for a foreign call", async () => {
+   await closeAllCalls();
+   const [started] = await asAdmin<{ id: string }>("select * from public.nextvo_call_start_mobile(null)");
 diff --git a/tests/sql/db-reminders.test.ts b/tests/sql/db-reminders.test.ts
 new file mode 100644
 index 0000000..76faa2a

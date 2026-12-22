@@ -26,8 +26,13 @@ import java.util.List;
  * incoming, missed and declined alike.
  *
  * The history is read through `nextvo_call_history_mobile`, scoped to the signed-in owner
- * in SQL. Each entry opens the transcript and summary; the summary is generated once, on
- * demand, by the same engine and budget as every other Zenitsu answer.
+ * in SQL, and the direction/status chips are passed into that same call so the database
+ * filters before it pages. Each entry opens the transcript and summary; the summary is
+ * generated once, on demand, by the same engine and budget as every other Zenitsu answer.
+ *
+ * The screen also carries a test ring: "incoming calls are on" is a claim the owner cannot
+ * otherwise verify until a product event happens, so he can ask for a call now and watch
+ * the real notification, the real answer/decline screen and the real session appear.
  */
 final class CallsPanel implements MainActivity.Panel {
     private final MainActivity activity;
@@ -52,6 +57,10 @@ final class CallsPanel implements MainActivity.Panel {
         start.setOnClickListener(v -> activity.openCall());
         content.addView(start, Ui.matchWrapTop(14));
 
+        MaterialButton testRing = Ui.button(activity, "Test incoming call", false);
+        testRing.setOnClickListener(v -> testIncomingCall());
+        content.addView(testRing, Ui.matchWrapTop(8));
+
         LinearLayout searchRow = Ui.row(activity);
         search = Ui.plainField(activity, "Search calls");
         search.setSingleLine(true);
@@ -67,8 +76,9 @@ final class CallsPanel implements MainActivity.Panel {
         searchRow.addView(find, findParams);
         content.addView(searchRow, Ui.matchWrapTop(12));
 
-        // Quick filters. The backend's history function pages by query only, so these run
-        // over the page it returns — the status line says so when the page is full.
+        // Quick filters. They travel to the database with the query: nextvo_call_history_mobile
+        // filters before it pages, so a chip describes the whole history rather than the
+        // hundred rows that happened to be handed over.
         LinearLayout filterRow = Ui.row(activity);
         String[] keys = { "all", "incoming", "outgoing", "missed" };
         String[] labels = { "All", "Incoming", "Outgoing", "Missed" };
@@ -120,7 +130,11 @@ final class CallsPanel implements MainActivity.Panel {
         loading = true;
         status.setText("Loading…");
         final String q = query;
-        Async.io(() -> Repo.callHistory(q.isEmpty() ? null : q), new Async.Result<List<Models.CallHistoryItem>>() {
+        final String direction = "incoming".equals(filter) ? "incoming"
+                : ("outgoing".equals(filter) ? "outgoing" : null);
+        final String status = "missed".equals(filter) ? "missed" : null;
+        Async.io(() -> Repo.callHistory(q.isEmpty() ? null : q, direction, status),
+                new Async.Result<List<Models.CallHistoryItem>>() {
             @Override
             public void onSuccess(List<Models.CallHistoryItem> calls) {
                 loading = false;
@@ -146,37 +160,62 @@ final class CallsPanel implements MainActivity.Panel {
         });
     }
 
-    /** The loaded page, narrowed to the active chip. Nothing is hidden silently. */
-    private List<Models.CallHistoryItem> applyFilter(List<Models.CallHistoryItem> calls) {
-        if ("all".equals(filter)) return calls;
-        List<Models.CallHistoryItem> out = new ArrayList<>();
-        for (Models.CallHistoryItem call : calls) {
-            if ("incoming".equals(filter)) {
-                if (!"outgoing".equals(call.direction)) out.add(call);
-            } else if ("outgoing".equals(filter)) {
-                if ("outgoing".equals(call.direction)) out.add(call);
-            } else if ("missed".equals(filter)) {
-                if ("missed".equals(call.status)) out.add(call);
+    /**
+     * Rings this phone through the same session an event-driven call creates.
+     *
+     * A refusal is information rather than a failure: the server refuses when incoming
+     * calls are switched off or the daily ceiling is reached, and the owner needs that
+     * sentence on the screen instead of a generic error.
+     */
+    private void testIncomingCall() {
+        status.setText("Asking the server to ring this phone…");
+        Async.io(Repo::testIncomingCall, new Async.Result<String>() {
+            @Override
+            public void onSuccess(String callId) {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                status.setText("Ringing this phone — answer or decline it from the notification.");
             }
-        }
-        return out;
+
+            @Override
+            public void onError(Exception error) {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (error instanceof ApiException) {
+                    ApiException api = (ApiException) error;
+                    if (api.isUnauthorized() || api.isForbidden()) {
+                        SessionManager.get(activity).signOutLocally(api.isForbidden() ? "forbidden" : "expired");
+                        return;
+                    }
+                    status.setText(api.getMessage());
+                    return;
+                }
+                status.setText("The test call could not be placed.");
+            }
+        });
     }
 
     private void render(List<Models.CallHistoryItem> calls) {
         list.removeAllViews();
         int loaded = calls.size();
-        List<Models.CallHistoryItem> shown = applyFilter(calls);
+        // The database already applied the chip, so the rows are the answer — filtering
+        // them again here would only ever hide rows the server meant to include.
+        List<Models.CallHistoryItem> shown = calls;
         if (shown.isEmpty()) {
-            status.setText(loaded == 0
-                    ? (query.isEmpty() ? "No calls yet." : "No calls match that search.")
-                    : "No " + filter + " calls among the " + loaded + " loaded.");
+            // The server already applied the chip, so an empty list is the answer rather
+            // than a gap in the page — it says so plainly instead of blaming the window.
+            if (!"all".equals(filter)) {
+                status.setText("No " + filter + " calls.");
+            } else if (!query.isEmpty()) {
+                status.setText("No calls match that search.");
+            } else {
+                status.setText("No calls yet.");
+            }
             return;
         }
         StringBuilder count = new StringBuilder();
         count.append(shown.size()).append(shown.size() == 1 ? " call" : " calls");
         if (!"all".equals(filter)) count.append(" · ").append(filter);
-        // The history function pages, so a full page means older calls are not in view.
-        if (loaded >= 100) count.append("  ·  of the most recent 100");
+        // A full page means matches older than the hundredth are simply not in view.
+        if (loaded >= 100) count.append("  ·  first 100 matches");
         status.setText(count.toString());
         for (Models.CallHistoryItem call : shown) {
             LinearLayout card = Ui.card(activity, 14);
