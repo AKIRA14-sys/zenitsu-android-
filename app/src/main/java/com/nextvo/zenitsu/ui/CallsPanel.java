@@ -18,6 +18,7 @@ import com.nextvo.zenitsu.data.SessionManager;
 import com.nextvo.zenitsu.util.Async;
 import com.nextvo.zenitsu.util.TimeFmt;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -35,7 +36,10 @@ final class CallsPanel implements MainActivity.Panel {
     private final TextView status;
     private final LinearLayout list;
     private final EditText search;
+    /** status -> its chip, so the selected one is painted without four branches. */
+    private final java.util.LinkedHashMap<String, MaterialButton> filters = new java.util.LinkedHashMap<>();
     private String query = "";
+    private String filter = "all";
     private boolean loading = false;
 
     CallsPanel(MainActivity activity) {
@@ -63,6 +67,23 @@ final class CallsPanel implements MainActivity.Panel {
         searchRow.addView(find, findParams);
         content.addView(searchRow, Ui.matchWrapTop(12));
 
+        // Quick filters. The backend's history function pages by query only, so these run
+        // over the page it returns — the status line says so when the page is full.
+        LinearLayout filterRow = Ui.row(activity);
+        String[] keys = { "all", "incoming", "outgoing", "missed" };
+        String[] labels = { "All", "Incoming", "Outgoing", "Missed" };
+        for (int i = 0; i < keys.length; i++) {
+            MaterialButton chip = Ui.button(activity, labels[i], i == 0);
+            LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) chipParams.leftMargin = Ui.dp(activity, 6);
+            final String key = keys[i];
+            chip.setOnClickListener(v -> selectFilter(key));
+            filterRow.addView(chip, chipParams);
+            filters.put(key, chip);
+        }
+        content.addView(filterRow, Ui.matchWrapTop(10));
+
         status = Ui.muted(activity, "Loading…");
         content.addView(status, Ui.matchWrapTop(8));
 
@@ -79,6 +100,18 @@ final class CallsPanel implements MainActivity.Panel {
 
     @Override
     public void onShown() {
+        refresh();
+    }
+
+    private void selectFilter(String value) {
+        filter = value;
+        for (java.util.Map.Entry<String, MaterialButton> entry : filters.entrySet()) {
+            boolean selected = entry.getKey().equals(filter);
+            MaterialButton chip = entry.getValue();
+            chip.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    Ui.color(activity, selected ? R.color.zenitsu_accent : R.color.zenitsu_surface_alt)));
+            chip.setTextColor(Ui.color(activity, selected ? R.color.zenitsu_on_accent : R.color.zenitsu_text));
+        }
         refresh();
     }
 
@@ -113,14 +146,39 @@ final class CallsPanel implements MainActivity.Panel {
         });
     }
 
+    /** The loaded page, narrowed to the active chip. Nothing is hidden silently. */
+    private List<Models.CallHistoryItem> applyFilter(List<Models.CallHistoryItem> calls) {
+        if ("all".equals(filter)) return calls;
+        List<Models.CallHistoryItem> out = new ArrayList<>();
+        for (Models.CallHistoryItem call : calls) {
+            if ("incoming".equals(filter)) {
+                if (!"outgoing".equals(call.direction)) out.add(call);
+            } else if ("outgoing".equals(filter)) {
+                if ("outgoing".equals(call.direction)) out.add(call);
+            } else if ("missed".equals(filter)) {
+                if ("missed".equals(call.status)) out.add(call);
+            }
+        }
+        return out;
+    }
+
     private void render(List<Models.CallHistoryItem> calls) {
         list.removeAllViews();
-        if (calls.isEmpty()) {
-            status.setText(query.isEmpty() ? "No calls yet." : "No calls match that search.");
+        int loaded = calls.size();
+        List<Models.CallHistoryItem> shown = applyFilter(calls);
+        if (shown.isEmpty()) {
+            status.setText(loaded == 0
+                    ? (query.isEmpty() ? "No calls yet." : "No calls match that search.")
+                    : "No " + filter + " calls among the " + loaded + " loaded.");
             return;
         }
-        status.setText(calls.size() + (calls.size() == 1 ? " call" : " calls"));
-        for (Models.CallHistoryItem call : calls) {
+        StringBuilder headline = new StringBuilder();
+        headline.append(shown.size()).append(shown.size() == 1 ? " call" : " calls");
+        if (!"all".equals(filter)) headline.append(" · ").append(filter);
+        // The history function pages, so a full page means older calls are not in view.
+        if (loaded >= 100) headline.append("  ·  of the most recent 100");
+        status.setText(headline.toString());
+        for (Models.CallHistoryItem call : shown) {
             LinearLayout card = Ui.card(activity, 14);
 
             LinearLayout top = Ui.row(activity);

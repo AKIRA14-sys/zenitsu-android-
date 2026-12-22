@@ -188,7 +188,7 @@ public final class Repo {
     }
 
     public static List<Models.CallHistoryItem> callHistory(String query) throws ApiException {
-        String path = "/api/mobile/calls/history?limit=50";
+        String path = "/api/mobile/calls/history?limit=100";
         if (query != null && !query.trim().isEmpty()) path += "&q=" + encode(query.trim());
         JSONObject response = MobileApi.get(path);
         List<Models.CallHistoryItem> out = new ArrayList<>();
