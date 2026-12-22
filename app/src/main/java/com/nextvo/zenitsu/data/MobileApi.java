@@ -101,6 +101,57 @@ public final class MobileApi {
         return executeAuthed("POST", path, null, false);
     }
 
+    /**
+     * Opens a bearer-authenticated streaming POST and hands back the still-open response.
+     *
+     * The caller reads the body incrementally and MUST close it. Exactly one refresh
+     * retry, same as every other call: a stream that 401s is retried once, never looped.
+     */
+    public static Response openStream(String path, JSONObject body) throws ApiException {
+        TokenProvider provider = tokenProvider;
+        if (provider == null) {
+            throw new ApiException(401, "Sign in is required.", null, "");
+        }
+        String token = provider.accessToken();
+        if (token == null && provider.refresh()) token = provider.accessToken();
+
+        try {
+            return open(request(path, "POST", body, token));
+        } catch (ApiException first) {
+            if (!(first.isUnauthorized() || first.isForbidden()) || first.isForbidden()) throw first;
+            synchronized (LOCK) {
+                if (!provider.refresh()) throw first;
+            }
+            String refreshed = provider.accessToken();
+            if (refreshed == null) throw first;
+            return open(request(path, "POST", body, refreshed));
+        }
+    }
+
+    /** Executes the request, returning a successful response unread for the caller to stream. */
+    private static Response open(Request request) throws ApiException {
+        try {
+            Response response = LONG_CLIENT.newCall(request).execute();
+            if (response.isSuccessful()) return response;
+            String raw;
+            try {
+                ResponseBody responseBody = response.body();
+                raw = responseBody == null ? "" : responseBody.string();
+            } catch (IOException readFailure) {
+                raw = "";
+            }
+            response.close();
+            JSONObject parsed = Json.parseObject(raw);
+            throw new ApiException(
+                    response.code(),
+                    Json.str(parsed, "error"),
+                    Json.str(parsed, "failure"),
+                    raw);
+        } catch (IOException e) {
+            throw new ApiException(0, "Could not reach the server. Check the connection and try again.", "network", "");
+        }
+    }
+
     private static JSONObject executeAuthed(String method, String path, JSONObject body, boolean longCall)
             throws ApiException {
         TokenProvider provider = tokenProvider;

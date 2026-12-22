@@ -875,6 +875,39 @@ test("mobile chat reuses the web chat engine and its permissions, with bearer au
   assert.match(source, /budget_exhausted".*429|429.*budget_exhausted/);
 });
 
+test("the mobile chat can stream, and the stream is the same turn as the JSON path", () => {
+  const source = codeOnly(read("src/app/api/mobile/chat/route.ts"));
+
+  // One turn, two shapes: NDJSON when the screen asks for it, one JSON object otherwise.
+  assert.match(source, /stream: z\.boolean\(\)\.optional\(\)/);
+  assert.match(source, /client_message_id: z\.string\(\)\.uuid\(\)\.optional\(\)/);
+  assert.match(source, /application\/x-ndjson/);
+  assert.match(source, /X-Accel-Buffering/);
+  assert.match(source, /type: "delta"/);
+  assert.match(source, /type: "tool"/);
+  assert.match(source, /type: "done"/);
+  assert.match(source, /type: "error"/);
+
+  // Both shapes persist through one function, so a streamed reply lands in history
+  // exactly like a JSON one — a second copy is how they would quietly diverge.
+  const persists = source.match(/persistExchange\(/g) ?? [];
+  assert.ok(persists.length >= 3, `expected one definition and two calls, found ${persists.length}`);
+
+  // A screen retry with the same key never buys a second answer.
+  assert.match(source, /chatTurnDecision\(/);
+  assert.match(source, /waitStoredReply\(/);
+  assert.match(source, /isUniqueViolation\(/);
+  assert.match(source, /isMissingKeyColumn\(/);
+
+  // The stream opens only after the bearer guard and the ownership check.
+  const guardAt = source.indexOf("await requireMobileAdmin(request)");
+  const streamAt = source.indexOf("if (wantsStream)");
+  const ownedAt = source.indexOf('eq("admin_id"');
+  assert.ok(guardAt >= 0 && streamAt > guardAt, "the stream is behind the bearer guard");
+  assert.ok(ownedAt >= 0 && ownedAt < streamAt, "ownership is checked before the stream opens");
+  assert.ok(!/getSupabaseAdminClient|SERVICE_ROLE/.test(source), "the stream runs on the caller's session");
+});
+
 test("mobile approvals only decide pending requests, and only with the owner's own token", () => {
   const list = codeOnly(read("src/app/api/mobile/approvals/route.ts"));
   assert.match(list, /requireMobileAdmin\(/);
@@ -895,6 +928,18 @@ test("mobile approvals only decide pending requests, and only with the owner's o
     "the row is re-read before deciding",
   );
   assert.match(decide, /409/);
+});
+
+test("the approval queue search cannot be broken out of by the query string", () => {
+  const list = codeOnly(read("src/app/api/mobile/approvals/route.ts"));
+  // The needle reaches a PostgREST `or=` expression, which ends at a comma or a quote.
+  // Anything that could close the filter is stripped before the value is built.
+  assert.match(list, /replace\(\/\[\^A-Za-z0-9 -\]\/g, " "\)/);
+  assert.match(list, /action\.ilike\."\$\{pattern\}"/);
+  assert.match(list, /\.limit\(100\)/);
+  // Rejected and expired requests are reachable, not folded into one "decided" bucket.
+  assert.match(list, /STATUSES = new Set\(\["pending", "approved", "rejected", "expired"\]\)/);
+  assert.ok(!/SERVICE_ROLE|getSupabaseAdminClient/.test(list), "search runs on the owner's session");
 });
 
 test("mobile conversations and speak keep the same ownership and caps as the web routes", () => {

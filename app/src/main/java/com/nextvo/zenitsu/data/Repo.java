@@ -268,8 +268,10 @@ public final class Repo {
         return Models.Diagnostics.fromJson(MobileApi.get("/api/mobile/diagnostics" + (deep ? "?deep=1" : "")));
     }
 
-    public static List<Models.Approval> approvals(String status) throws ApiException {
-        JSONObject response = MobileApi.get("/api/mobile/approvals?status=" + encode(status == null ? "pending" : status));
+    public static List<Models.Approval> approvals(String status, String query) throws ApiException {
+        String path = "/api/mobile/approvals?status=" + encode(status == null || status.isEmpty() ? "pending" : status);
+        if (query != null && !query.trim().isEmpty()) path += "&q=" + encode(query.trim());
+        JSONObject response = MobileApi.get(path);
         List<Models.Approval> out = new ArrayList<>();
         for (JSONObject o : Json.objectList(Json.arr(response, "approvals"))) {
             out.add(Models.Approval.fromJson(o));

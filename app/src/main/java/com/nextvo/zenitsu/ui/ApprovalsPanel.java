@@ -2,6 +2,8 @@ package com.nextvo.zenitsu.ui;
 
 import android.graphics.Typeface;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -35,9 +37,11 @@ final class ApprovalsPanel implements MainActivity.Panel {
     private final LinearLayout content;
     private final TextView status;
     private final LinearLayout list;
-    private final MaterialButton pendingTab;
-    private final MaterialButton decidedTab;
+    private final EditText search;
+    /** status -> its chip, so the selected one can be painted without four branches. */
+    private final java.util.LinkedHashMap<String, MaterialButton> chips = new java.util.LinkedHashMap<>();
     private String tab = "pending";
+    private String query = "";
     private boolean loading = false;
 
     ApprovalsPanel(MainActivity activity) {
@@ -48,15 +52,44 @@ final class ApprovalsPanel implements MainActivity.Panel {
         status = Ui.muted(activity, "Loading…");
         content.addView(status, Ui.matchWrapTop(4));
 
+        // Search first, then one chip per status. "Decided" used to hide rejected and
+        // expired requests behind a single button, which is why they could not be found.
+        search = Ui.plainField(activity, "Search action, summary or reason");
+        search.setSingleLine(true);
+        search.setOnEditorActionListener((v, actionId, event) -> {
+            applySearch();
+            return true;
+        });
+        content.addView(search, Ui.matchWrapTop(12));
+
+        LinearLayout searchRow = Ui.row(activity);
+        MaterialButton find = Ui.button(activity, "Search", false);
+        find.setOnClickListener(v -> applySearch());
+        searchRow.addView(find, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        MaterialButton clear = Ui.button(activity, "Clear", false);
+        LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clearParams.leftMargin = Ui.dp(activity, 8);
+        clear.setOnClickListener(v -> {
+            search.setText("");
+            applySearch();
+        });
+        searchRow.addView(clear, clearParams);
+        content.addView(searchRow, Ui.matchWrapTop(8));
+
         LinearLayout tabs = Ui.row(activity);
-        pendingTab = Ui.button(activity, "Pending", true);
-        pendingTab.setOnClickListener(v -> selectTab("pending"));
-        tabs.addView(pendingTab, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        decidedTab = Ui.button(activity, "Decided", false);
-        decidedTab.setOnClickListener(v -> selectTab("approved"));
-        LinearLayout.LayoutParams decidedParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        decidedParams.leftMargin = Ui.dp(activity, 10);
-        tabs.addView(decidedTab, decidedParams);
+        String[] statuses = { "pending", "approved", "rejected", "expired" };
+        String[] labels = { "Pending", "Approved", "Rejected", "Expired" };
+        for (int i = 0; i < statuses.length; i++) {
+            MaterialButton chip = Ui.button(activity, labels[i], i == 0);
+            LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) chipParams.leftMargin = Ui.dp(activity, 6);
+            final String value = statuses[i];
+            chip.setOnClickListener(v -> selectTab(value));
+            tabs.addView(chip, chipParams);
+            chips.put(value, chip);
+        }
         content.addView(tabs, Ui.matchWrapTop(14));
 
         list = Ui.column(activity, 0);
@@ -75,15 +108,22 @@ final class ApprovalsPanel implements MainActivity.Panel {
         refresh();
     }
 
+    private void applySearch() {
+        String next = search.getText().toString().trim();
+        if (next.equals(query)) return;
+        query = next;
+        refresh();
+    }
+
     private void selectTab(String value) {
-        tab = value;
-        pendingTab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                Ui.color(activity, "pending".equals(tab) ? R.color.zenitsu_accent : R.color.zenitsu_surface_alt)));
-        pendingTab.setTextColor("pending".equals(tab) ? Ui.color(activity, R.color.zenitsu_on_accent) : Ui.color(activity, R.color.zenitsu_text));
-        decidedTab.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                Ui.color(activity, "pending".equals(tab) ? R.color.zenitsu_surface_alt : R.color.zenitsu_accent)));
-        decidedTab.setTextColor("pending".equals(tab) ? Ui.color(activity, R.color.zenitsu_text) : Ui.color(activity, R.color.zenitsu_on_accent));
-        decidedTab.setText("approved".equals(tab) ? "Approved" : "Decided");
+        if (!value.equals(tab)) tab = value;
+        for (java.util.Map.Entry<String, MaterialButton> entry : chips.entrySet()) {
+            boolean selected = entry.getKey().equals(tab);
+            MaterialButton chip = entry.getValue();
+            chip.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    Ui.color(activity, selected ? R.color.zenitsu_accent : R.color.zenitsu_surface_alt)));
+            chip.setTextColor(Ui.color(activity, selected ? R.color.zenitsu_on_accent : R.color.zenitsu_text));
+        }
         refresh();
     }
 
@@ -91,7 +131,7 @@ final class ApprovalsPanel implements MainActivity.Panel {
         if (loading) return;
         loading = true;
         status.setText("Loading…");
-        Async.io(() -> Repo.approvals(tab), new Async.Result<List<Models.Approval>>() {
+        Async.io(() -> Repo.approvals(tab, query), new Async.Result<List<Models.Approval>>() {
             @Override
             public void onSuccess(List<Models.Approval> approvals) {
                 loading = false;
@@ -120,10 +160,11 @@ final class ApprovalsPanel implements MainActivity.Panel {
     private void render(List<Models.Approval> approvals) {
         list.removeAllViews();
         if (approvals.isEmpty()) {
-            status.setText("pending".equals(tab) ? "Nothing waiting for your decision." : "No decided requests.");
+            status.setText(emptyMessage());
             return;
         }
-        status.setText(approvals.size() + (approvals.size() == 1 ? " request" : " requests"));
+        String count = approvals.size() + (approvals.size() == 1 ? " request" : " requests");
+        status.setText(query.isEmpty() ? count : count + " matching “" + query + "”");
         for (Models.Approval approval : approvals) {
             LinearLayout card = Ui.card(activity, 16);
 
@@ -165,6 +206,16 @@ final class ApprovalsPanel implements MainActivity.Panel {
             }
 
             list.addView(card, Ui.matchWrapTop(12));
+        }
+    }
+
+    private String emptyMessage() {
+        if (!query.isEmpty()) return "No " + tab + " requests match “" + query + "”.";
+        switch (tab) {
+            case "pending": return "Nothing waiting for your decision.";
+            case "approved": return "No approved requests yet.";
+            case "rejected": return "No rejected requests.";
+            default: return "No expired requests.";
         }
     }
 
