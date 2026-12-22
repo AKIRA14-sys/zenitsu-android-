@@ -2,6 +2,9 @@ package com.nextvo.zenitsu.data;
 
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -9,7 +12,6 @@ import com.nextvo.zenitsu.util.Async;
 
 import okhttp3.Response;
 import okhttp3.ResponseBody;
-import okio.BufferedSource;
 
 /**
  * One streamed chat turn: the same {@code POST /api/mobile/chat} with {@code stream:true},
@@ -98,9 +100,13 @@ public final class StreamingChat {
             boolean sawError = false;
             try {
                 ResponseBody payload = response.body();
-                BufferedSource source = payload == null ? null : payload.source();
+                BufferedReader reader = payload == null
+                        ? null
+                        : new BufferedReader(new InputStreamReader(payload.byteStream(), StandardCharsets.UTF_8));
                 String line;
-                while (source != null && (line = source.readUtf8Line()) != null) {
+                // readLine() blocks until a whole line arrives, which is exactly the
+                // granularity NDJSON wants — the first token is not held for the last.
+                while (reader != null && (line = reader.readLine()) != null) {
                     if (handle.isCancelled()) break;
                     String trimmed = line.trim();
                     if (trimmed.isEmpty()) continue;
