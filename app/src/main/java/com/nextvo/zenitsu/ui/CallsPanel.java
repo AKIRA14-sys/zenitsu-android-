@@ -132,8 +132,10 @@ final class CallsPanel implements MainActivity.Panel {
         final String q = query;
         final String direction = "incoming".equals(filter) ? "incoming"
                 : ("outgoing".equals(filter) ? "outgoing" : null);
-        final String status = "missed".equals(filter) ? "missed" : null;
-        Async.io(() -> Repo.callHistory(q.isEmpty() ? null : q, direction, status),
+        // Named statusFilter, not status: a local called `status` would shadow the
+        // status line for the whole method, and the error path below writes to it.
+        final String statusFilter = "missed".equals(filter) ? "missed" : null;
+        Async.io(() -> Repo.callHistory(q.isEmpty() ? null : q, direction, statusFilter),
                 new Async.Result<List<Models.CallHistoryItem>>() {
             @Override
             public void onSuccess(List<Models.CallHistoryItem> calls) {
