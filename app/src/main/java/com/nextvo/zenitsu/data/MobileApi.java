@@ -101,13 +101,25 @@ public final class MobileApi {
         return executeAuthed("POST", path, null, false);
     }
 
+    /** A response that is still open, together with the call that produced it. */
+    public static final class Opened {
+        public final Call call;
+        public final Response response;
+
+        Opened(Call call, Response response) {
+            this.call = call;
+            this.response = response;
+        }
+    }
+
     /**
      * Opens a bearer-authenticated streaming POST and hands back the still-open response.
      *
      * The caller reads the body incrementally and MUST close it. Exactly one refresh
      * retry, same as every other call: a stream that 401s is retried once, never looped.
+     * The call travels with the response so the reader can cancel an in-flight read.
      */
-    public static Response openStream(String path, JSONObject body) throws ApiException {
+    public static Opened openStream(String path, JSONObject body) throws ApiException {
         TokenProvider provider = tokenProvider;
         if (provider == null) {
             throw new ApiException(401, "Sign in is required.", null, "");
@@ -129,10 +141,11 @@ public final class MobileApi {
     }
 
     /** Executes the request, returning a successful response unread for the caller to stream. */
-    private static Response open(Request request) throws ApiException {
+    private static Opened open(Request request) throws ApiException {
         try {
-            Response response = LONG_CLIENT.newCall(request).execute();
-            if (response.isSuccessful()) return response;
+            Call call = LONG_CLIENT.newCall(request);
+            Response response = call.execute();
+            if (response.isSuccessful()) return new Opened(call, response);
             String raw;
             try {
                 ResponseBody responseBody = response.body();

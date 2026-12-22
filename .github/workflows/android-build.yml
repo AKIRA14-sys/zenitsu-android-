@@ -74,11 +74,11 @@ jobs:
             echo "### Android build failed"
             echo ""
             echo '```'
-            grep -E "error:|^e: |Execution failed|What went wrong|FAILED" gradle.log 2>/dev/null | head -80 || true
+            grep -E -A3 "error:|^e: |Execution failed|What went wrong" gradle.log 2>/dev/null | head -120 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          grep -E "error:|^e: " gradle.log 2>/dev/null | head -60 | while IFS= read -r line; do
-            echo "::error::$line"
+          grep -E -A3 "error:|^e: " gradle.log 2>/dev/null | head -180 | while IFS= read -r line; do
+            echo "::error::${line}"
           done
           exit 0
 

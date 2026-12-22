@@ -47,7 +47,7 @@ public final class StreamingChat {
     /** Handle to one in-flight stream. Cancelling is idempotent. */
     public static final class Handle {
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
-        private volatile Response response;
+        private volatile MobileApi.Opened opened;
 
         Handle() {}
 
@@ -55,11 +55,11 @@ public final class StreamingChat {
             return cancelled.get();
         }
 
-        /** Stops reading and closes the connection. No further callbacks are delivered. */
+        /** Aborts the read. No further callbacks are delivered. */
         public void cancel() {
             if (!cancelled.compareAndSet(false, true)) return;
-            Response open = response;
-            if (open != null) open.cancel();
+            MobileApi.Opened open = opened;
+            if (open != null) open.call.cancel();
         }
     }
 
@@ -89,12 +89,13 @@ public final class StreamingChat {
             if (conversationId != null) body.put("conversation_id", conversationId);
             if (clientMessageId != null) body.put("client_message_id", clientMessageId);
 
-            Response response = MobileApi.openStream("/api/mobile/chat", body);
-            handle.response = response;
+            MobileApi.Opened opened = MobileApi.openStream("/api/mobile/chat", body);
+            handle.opened = opened;
             if (handle.isCancelled()) {
-                response.close();
+                opened.call.cancel();
                 return;
             }
+            Response response = opened.response;
 
             boolean sawDone = false;
             boolean sawError = false;
@@ -144,8 +145,11 @@ public final class StreamingChat {
                     }
                 }
             } finally {
-                response.close();
-                handle.response = null;
+                // Closing the body is what actually releases the connection; the call is
+                // what a cancel uses, so both are reachable from the handle.
+                ResponseBody streamed = response.body();
+                if (streamed != null) streamed.close();
+                handle.opened = null;
             }
 
             // The socket ended without a terminal event: the reply was cut off. Nothing
