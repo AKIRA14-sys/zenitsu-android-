@@ -28,6 +28,8 @@ import {
   sendDataMessage,
 } from "../src/lib/server/mobile/fcm";
 import { nextBriefing, nextLagosHour, BRIEFING_HOURS_LAGOS } from "../src/lib/server/mobile/schedule";
+import { parseReminderPhrase, reminderPushTtlSeconds } from "../src/lib/server/mobile/reminders";
+import { lagosDate } from "../src/lib/server/mobile/briefings";
 import {
   buildSummaryMessages,
   generateCallSummary,
@@ -76,6 +78,11 @@ test("the mobile backend exposes the routes the app needs", () => {
     "src/app/api/mobile/approvals/route.ts",
     "src/app/api/mobile/approvals/[id]/decide/route.ts",
     "src/app/api/mobile/speak/route.ts",
+    "src/app/api/mobile/reminders/route.ts",
+    "src/app/api/mobile/reminders/[id]/cancel/route.ts",
+    "src/app/api/mobile/reminders/dispatch/route.ts",
+    "src/app/api/mobile/briefings/route.ts",
+    "src/app/api/mobile/devices/test-push/route.ts",
   ]) {
     assert.ok(MOBILE_ROUTES.includes(route), `${route} is missing`);
   }
@@ -914,4 +921,158 @@ test("the middleware lets bearer-authenticated mobile routes through without a c
   assert.match(source, /pathname\.startsWith\("\/api\/mobile\/"\)/);
   // The bypass is for /api/mobile only; admin pages remain protected by the cookie rule.
   assert.match(source, /PROTECTED_PATHS/);
+});
+
+// -------------------------------------------------------------------------------------
+// Reminders: durable, server-validated, and never client-claimable
+// -------------------------------------------------------------------------------------
+
+test("the reminder routes are bearer-guarded, bounded and go through the definer functions", () => {
+  const list = codeOnly(read("src/app/api/mobile/reminders/route.ts"));
+  assert.match(list, /requireMobileAdmin\(/);
+  assert.match(list, /nextvo_reminder_history/);
+  assert.match(list, /nextvo_reminder_create/);
+  assert.match(list, /parseMobileBody\(/);
+  assert.ok(!/request\.json\(\)/.test(list), "the body is bounded, not buffered raw");
+  assert.ok(!/getSupabaseAdminClient|SERVICE_ROLE/.test(list), "the list and create run on the owner's own session");
+
+  const cancel = codeOnly(read("src/app/api/mobile/reminders/[id]/cancel/route.ts"));
+  assert.match(cancel, /requireMobileAdmin\(/);
+  assert.match(cancel, /nextvo_reminder_cancel/);
+  assert.ok(!/getSupabaseAdminClient|SERVICE_ROLE/.test(cancel), "a cancel never reaches for the service role");
+
+  const dispatch = codeOnly(read("src/app/api/mobile/reminders/dispatch/route.ts"));
+  assert.match(dispatch, /requireMobileAdmin\(/);
+  assert.match(dispatch, /dispatchDueReminders\(/);
+  // The caller cannot name a reminder, a recipient or a time: nothing is read from it.
+  assert.ok(!/request\.json|parsed\.data|body\./.test(dispatch), "dispatch takes no input from the caller");
+});
+
+test("a reminder phrase is parsed against Lagos time, and an unparseable one is refused", () => {
+  const now = new Date("2026-12-15T12:00:00Z"); // 13:00 Lagos
+
+  const inMinutes = parseReminderPhrase("call me in 10 minutes", now);
+  assert.ok(inMinutes);
+  assert.equal(inMinutes?.dueAt.getTime(), now.getTime() + 10 * 60_000);
+
+  const inHours = parseReminderPhrase("remind me in 2 hours", now);
+  assert.equal(inHours?.dueAt.getTime(), now.getTime() + 2 * 3_600_000);
+
+  // 9pm Lagos on the same day = 20:00 UTC.
+  const atNine = parseReminderPhrase("ring me at 9pm", now);
+  assert.equal(atNine?.dueAt.toISOString(), "2026-12-15T20:00:00.000Z");
+
+  // 9am Lagos has already passed at 13:00 Lagos, so it is tomorrow's 9am.
+  const atNineAm = parseReminderPhrase("at 9am", now);
+  assert.equal(atNineAm?.dueAt.toISOString(), "2026-12-16T08:00:00.000Z");
+
+  assert.equal(parseReminderPhrase("buy milk", now), null);
+  assert.equal(parseReminderPhrase("at 25:00", now), null);
+});
+
+test("a reminder push TTL follows the due time within the same bounds as a ring push", () => {
+  assert.equal(reminderPushTtlSeconds(null), 60);
+  assert.equal(reminderPushTtlSeconds(new Date(Date.now() + 30_000).toISOString()), 30);
+  // Clamped: a reminder due in ten minutes does not keep a message alive for ten minutes.
+  assert.equal(reminderPushTtlSeconds(new Date(Date.now() + 600_000).toISOString()), 60);
+  // A reminder already past still gets the floor, so a queue delay cannot drop it.
+  assert.equal(reminderPushTtlSeconds(new Date(Date.now() - 60_000).toISOString()), 5);
+});
+
+// -------------------------------------------------------------------------------------
+// Briefings: durable state, and the phone's own switches
+// -------------------------------------------------------------------------------------
+
+test("the briefing route records durable state and never writes it from a browser", () => {
+  const cron = codeOnly(read("src/app/api/cron/briefing/route.ts"));
+  assert.match(cron, /recordGeneratedBriefing\(/);
+  assert.match(cron, /markBriefingsForDay\(/);
+  // State is written after the gate decision, not before it.
+  assert.ok(cron.indexOf("checkNotificationGate") < cron.indexOf('to: "DELIVERY_PENDING"'));
+  // The cron is the only writer: no mobile route upserts a briefing.
+  for (const route of MOBILE_ROUTES) {
+    const source = codeOnly(read(route));
+    assert.ok(
+      !/nextvo_briefing_upsert|nextvo_briefing_mark/.test(source),
+      `${route} must not write briefing state — only the cron may`,
+    );
+  }
+
+  const list = codeOnly(read("src/app/api/mobile/briefings/route.ts"));
+  assert.match(list, /requireMobileAdmin\(/);
+  assert.match(list, /nextvo_briefing_history/);
+  assert.ok(!/nextvo_briefing_upsert|nextvo_briefing_mark/.test(list), "the list route is read-only");
+});
+
+test("the settings route keeps the phone owner's switches off the global notification rules", () => {
+  const source = codeOnly(read("src/app/api/mobile/settings/route.ts"));
+  assert.match(source, /requireMobileAdmin\(/);
+  assert.match(source, /morning_hour/);
+  assert.match(source, /evening_hour/);
+  assert.match(source, /briefings_enabled/);
+  // The confirmed cross-admin bug: one owner's toggle used to update the GLOBAL rules
+  // row, changing every other admin's briefing. The phone now writes only its own row.
+  assert.ok(
+    !/from\("nextvo_notification_rules"\)\s*\.\s*update/.test(source),
+    "the phone must not write the global notification rules",
+  );
+  assert.ok(!/from\("nextvo_notification_rules"\)\s*\.\s*upsert/.test(source), "and must not upsert them either");
+  // Quiet hours are still read, for display, and labelled as not editable from a phone.
+  assert.match(source, /editable: false/);
+});
+
+test("nextBriefing honours a per-owner hour and still falls back to the shipped schedule", () => {
+  const now = new Date("2026-12-15T05:30:00Z"); // 06:30 Lagos
+
+  const defaulted = nextBriefing(now, [
+    { kind: "morning_briefing", enabled: true },
+    { kind: "evening_briefing", enabled: true },
+  ]);
+  assert.equal(defaulted.hour, 7);
+  assert.equal(defaulted.at, "2026-12-15T06:00:00.000Z");
+
+  // An owner who moved the evening briefing to 21:00 Lagos sees 21:00 Lagos (20:00 UTC),
+  // which is still ahead of 06:30 Lagos, so it wins over tomorrow's 06:00.
+  const moved = nextBriefing(now, [
+    { kind: "morning_briefing", enabled: true, hour: 6 },
+    { kind: "evening_briefing", enabled: true, hour: 21 },
+  ]);
+  assert.equal(moved.hour, 21);
+  assert.equal(moved.kind, "evening");
+  assert.equal(moved.at, "2026-12-15T20:00:00.000Z");
+
+  // With the evening briefing off, a 06:00 morning that already passed is tomorrow's
+  // 06:00 Lagos = 05:00 UTC on the 16th.
+  const morningOnly = nextBriefing(now, [
+    { kind: "morning_briefing", enabled: true, hour: 6 },
+    { kind: "evening_briefing", enabled: false, hour: 21 },
+  ]);
+  assert.equal(morningOnly.kind, "morning");
+  assert.equal(morningOnly.at, "2026-12-16T05:00:00.000Z");
+
+  // A malformed hour cannot produce a nonsense instant.
+  const bogus = nextBriefing(now, [
+    { kind: "morning_briefing", enabled: true, hour: 99 },
+    { kind: "evening_briefing", enabled: true },
+  ]);
+  assert.equal(bogus.hour, 7, "an out-of-range hour falls back to the shipped default");
+});
+
+test("the Lagos date used for briefing idempotency is the owner's day, not the server's", () => {
+  // 23:30 UTC is 00:30 the NEXT day in Lagos — the two must disagree, and Lagos wins.
+  const lateUtc = new Date("2026-12-15T23:30:00Z");
+  assert.equal(lagosDate(lateUtc), "2026-12-16");
+  assert.equal(lagosDate(new Date("2026-12-15T12:00:00Z")), "2026-12-15");
+});
+
+test("the test-push endpoint targets only the caller's own devices and leaks no token", () => {
+  const source = codeOnly(read("src/app/api/mobile/devices/test-push/route.ts"));
+  assert.match(source, /requireMobileAdmin\(/);
+  assert.match(source, /sendTestPushToOwnDevices\(/);
+  // The body is never read: there is no field through which one admin could aim a push.
+  assert.ok(!/request\.json|parsed\.data/.test(source), "no client-supplied target");
+  assert.ok(!/getSupabaseAdminClient|SERVICE_ROLE/.test(source), "targets come from the caller's RLS-scoped rows");
+
+  const helper = codeOnly(read("src/lib/server/mobile/test-push.ts"));
+  assert.ok(!/console\.log/.test(helper), "no logging of anything that could carry a token");
 });

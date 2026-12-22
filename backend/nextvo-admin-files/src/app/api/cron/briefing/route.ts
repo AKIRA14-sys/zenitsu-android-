@@ -3,6 +3,7 @@ import { generateBriefing, briefingAsText, type BriefingKind } from "@/lib/serve
 import { supabaseSink } from "@/lib/server/ai/usage";
 import { readWhatsAppConfig, sendWhatsAppMessage } from "@/lib/server/whatsapp";
 import { dispatchBriefingCall, pushRingingCalls } from "@/lib/server/mobile/calls";
+import { markBriefingsForDay, recordGeneratedBriefing } from "@/lib/server/mobile/briefings";
 import { readFishConfig, speak } from "@/lib/server/voice/fish";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
@@ -100,6 +101,24 @@ export async function GET(request: NextRequest) {
   const storeName = process.env.NEXT_PUBLIC_STORE_NAME || "NEXTVO";
   const message = briefingAsText(result, storeName);
 
+  // Durable state: the text exists, so the row exists. A retried cron conflicts on
+  // (admin, kind, day) and keeps whatever state the first attempt reached, so a retry
+  // after a successful delivery cannot mark it GENERATED again.
+  const briefings = { recorded: 0, marked: 0 };
+  try {
+    const recorded = await recordGeneratedBriefing({
+      kind,
+      message: `${result.header}. ${result.text}`,
+      reason: `${kind === "morning" ? "Morning" : "Evening"} briefing`,
+      now,
+      supabase: admin,
+    });
+    briefings.recorded = recorded.recorded;
+  } catch (error) {
+    // The briefing itself already exists; failing to record state must not fail the cron.
+    console.warn("[cron/briefing] state record skipped", { message: (error as Error).message.slice(0, 200) });
+  }
+
   // Delivered to the operator's own WhatsApp, the same channel the stock digest uses.
   // A briefing with nowhere to go still returns its text, so the cron log carries it.
   const config = readWhatsAppConfig();
@@ -112,6 +131,17 @@ export async function GET(request: NextRequest) {
   const gate = await checkNotificationGate(admin, { kind: kindSlug, dedupKey, now });
 
   if (!gate.allowed) {
+    try {
+      briefings.marked = await markBriefingsForDay({
+        kind,
+        to: "EXPIRED",
+        reason: gate.reason ?? "suppressed",
+        now,
+        supabase: admin,
+      });
+    } catch (error) {
+      console.warn("[cron/briefing] state mark skipped", { message: (error as Error).message.slice(0, 200) });
+    }
     return json({
       ok: true,
       kind,
@@ -124,7 +154,20 @@ export async function GET(request: NextRequest) {
       suppressed_because: gate.reason,
       detail: gate.explanation,
       ring: { dispatched: 0, pushed: 0 },
+      briefings,
     });
+  }
+
+  try {
+    briefings.marked = await markBriefingsForDay({
+      kind,
+      to: "DELIVERY_PENDING",
+      reason: "gate allowed",
+      now,
+      supabase: admin,
+    });
+  } catch (error) {
+    console.warn("[cron/briefing] state mark skipped", { message: (error as Error).message.slice(0, 200) });
   }
 
   const outcome = await sendWhatsAppMessage(
@@ -160,6 +203,22 @@ export async function GET(request: NextRequest) {
     console.warn("[cron/briefing] phone ring skipped", { message: (error as Error).message.slice(0, 200) });
   }
 
+  // Final state for this pass: delivered if any surface accepted it, expired otherwise.
+  // "Expired" is the honest word for a briefing nobody could reach — the text is still
+  // stored, and the app shows it under RECOVERY rather than dropping it.
+  try {
+    const delivered = outcome.status === "sent" || ring.dispatched > 0;
+    briefings.marked = await markBriefingsForDay({
+      kind,
+      to: delivered ? "DELIVERED" : "EXPIRED",
+      reason: delivered ? undefined : "no device reachable",
+      now,
+      supabase: admin,
+    });
+  } catch (error) {
+    console.warn("[cron/briefing] state mark skipped", { message: (error as Error).message.slice(0, 200) });
+  }
+
   // Voice is attempted only when a key and a chosen voice are both configured. It is
   // deliberately last and non-fatal: if the text was written, the briefing exists. Audio
   // is a convenience, and a provider outage must not look like a failed briefing.
@@ -187,6 +246,7 @@ export async function GET(request: NextRequest) {
         audio_base64: spoken.ok ? Buffer.from(spoken.audio).toString("base64") : undefined,
       },
       ring,
+      briefings,
     });
   }
 
@@ -202,5 +262,6 @@ export async function GET(request: NextRequest) {
     detail: outcome.status === "failed" || outcome.status === "skipped" ? outcome.reason : undefined,
     voice,
     ring,
+    briefings,
   });
 }
