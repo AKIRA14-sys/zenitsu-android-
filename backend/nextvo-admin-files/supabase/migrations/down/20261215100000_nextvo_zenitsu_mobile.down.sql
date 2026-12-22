@@ -13,7 +13,11 @@
 begin;
 
 drop function if exists public.nextvo_call_detail(uuid);
+-- Both signatures: 20261220000000 replaced the three-parameter function with the
+-- filtered one, so a rollback that dropped only the original would leave it behind and
+-- the "functions should be gone" assertion in db-mobile.test.ts would be wrong.
 drop function if exists public.nextvo_call_history_mobile(text,integer,integer);
+drop function if exists public.nextvo_call_history_mobile(text,integer,integer,text,text);
 drop function if exists public.nextvo_dispatch_briefing_call(text,text,text);
 
 drop trigger if exists nextvo_call_events_record on public.nextvo_call_sessions;

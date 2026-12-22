@@ -1,5 +1,7 @@
 import { json, requireMobileAdmin } from "@/lib/server/mobile/auth";
 import { pushRingingCalls } from "@/lib/server/mobile/calls";
+import { dispatchDueReminders } from "@/lib/server/mobile/reminders";
+import { recoverUndeliveredBriefings } from "@/lib/server/mobile/briefings";
 import { dispatchPendingEventCalls, recoverStaleWork, sweepMissedCalls } from "@/lib/server/zenitsu/event-calls";
 
 /**
@@ -22,17 +24,39 @@ export async function POST(request: Request) {
 
   try {
     await recoverStaleWork();
-    const [dispatched, missed] = await Promise.all([dispatchPendingEventCalls(), sweepMissedCalls()]);
+
+    // Briefing recovery runs first: a briefing generated while the phone was offline is
+    // expired here (rather than left in DELIVERY_PENDING forever) and surfaces in the
+    // app as "missed, recovering". Non-fatal, as every recovery pass is.
+    const recoveredBriefings = await recoverUndeliveredBriefings().catch(() => 0);
+
+    const [reminders, dispatched, missed] = await Promise.all([
+      dispatchDueReminders().catch((error: unknown) => {
+        console.warn("[mobile/calls/dispatch] reminder dispatch failed", {
+          message: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+        });
+        return [];
+      }),
+      dispatchPendingEventCalls(),
+      sweepMissedCalls(),
+    ]);
+
     const pushed = await pushRingingCalls().catch(() => null);
     return json({
       dispatched: dispatched.filter((result) => result.outcome === "ringing").length,
       deferred: dispatched.filter((result) => result.outcome === "deferred").length,
       suppressed: dispatched.filter((result) => result.outcome === "suppressed").length,
+      reminders: reminders.filter((result) => result.outcome === "ringing").length,
+      reminderDeferred: reminders.filter((result) => result.outcome === "deferred").length,
+      recoveredBriefings,
       missed,
       pushed: pushed?.outcomes.filter((outcome) => outcome.status === "sent").length ?? 0,
       results: dispatched
         .filter((result) => result.callId !== null)
         .map((result) => ({ callId: result.callId, productName: result.productName })),
+      reminderResults: reminders
+        .filter((result) => result.callId !== null)
+        .map((result) => ({ callId: result.callId })),
     });
   } catch (error) {
     console.error("[mobile/calls/dispatch] failed", { message: (error as Error).message.slice(0, 200) });

@@ -31,11 +31,18 @@ application tests instead, not by these.
 | 7   | `20261208090000_nextvo_zenitsu_product_event_calls.sql`   | 10    | additive + one widen              |
 | 8   | `20261209090000_nextvo_publication_capture_fix.sql`       | fix   | replaces trigger + 2 fns; adds 3  |
 | 9   | `20261211100000_nextvo_zenitsu_supplier_intelligence.sql` | 15    | additive                          |
-| 10  | `20261215100000_nextvo_zenitsu_mobile.sql`                | 16    | additive + two widens + 1 replace |
+| 10  | `20261211140000_nextvo_zenitsu_knowledge.sql`             | 17    | additive                          |
+| 11  | `20261215100000_nextvo_zenitsu_mobile.sql`                | 16    | additive + two widens + 1 replace |
+| 12  | `20261218000000_nextvo_zenitsu_chat_idempotency.sql`      | 18    | additive                          |
+| 13  | `20261219000000_nextvo_mobile_reliability.sql`            | 19    | additive + one replace            |
+| 14  | `20261220000000_nextvo_call_history_filters.sql`          | 20    | replace; widens one signature     |
+| 15  | `20261221000000_nextvo_test_ring.sql`                     | 21    | additive                          |
 
 Everything earlier than these is already in `main` and should already be applied. These
-nine files assume the schema as it stands after `20261206140000_nextvo_zenitsu_agent.sql`,
-and each assumes the one before it.
+files assume the schema as it stands after `20261206140000_nextvo_zenitsu_agent.sql`,
+and each assumes the one before it. File 13 reuses the preferences table file 7 owns,
+file 14 replaces a function file 11 created, and file 15 needs the call tables from
+files 5 and 7.
 
 **File 8 fixes file 7 and must be applied after it.** File 7's trigger was
 `before update of active`, which never fires when a product is inserted already active —
@@ -530,6 +537,106 @@ column, and it should be reviewed rather than slipped in.
 
 ---
 
+## Stage 17 — `20261211140000_nextvo_zenitsu_knowledge.sql`
+
+Adds the knowledge layer for the training/knowledge work: four tables, all additive,
+all admin-gated.
+
+### Tables
+
+- `nextvo_zenitsu_knowledge` — Knowledge Base entries (10 categories, statuses
+  `draft → pending_approval → approved → archived`), with `created_by`/`updated_by`.
+- `nextvo_zenitsu_knowledge_revisions` — one row per edit (title, content, status at
+  the time), cascade-deleted with the entry.
+- `nextvo_zenitsu_teach_examples` — "Teach Zenitsu" examples: question, preferred
+  answer, explanation, category, same status workflow.
+- `nextvo_zenitsu_instruction_versions` — draft/published/archived history for the
+  system instructions. The live value stays in `nextvo_store_settings` (the zenitsu
+  key); this table is the history beside it, written in the same publish flow.
+
+### Retrieval note
+
+No vector or embedding extension exists in this schema (no `create extension` in any
+migration), so conversation retrieval is structured SQL search over **approved rows
+only** — ILIKE on sanitised tokens, capped, rendered with truncation. No new paid
+dependency is introduced.
+
+### RLS
+
+`enable row level security` on all four tables, every policy gated by
+`public.nextvo_is_admin()`, `revoke all … from anon`. AI reads happen server-side
+through the existing service-role client (never given to a browser).
+
+### Sibling file (not Zenitsu-named, same work)
+
+`20261211130000_nextvo_ai_usage_observability.sql` adds observability columns to
+`nextvo_ai_usage` (turn id, requested model, attempt index, fallback flag) for the
+usage analytics. The sink degrades to the base columns until it is applied, and the
+analytics API reports `fallback_available: false` rather than inventing a zero.
+
+### Verification
+
+- `tests/zenitsu-knowledge.test.ts` — approval state machine, approved-only
+  retrieval, instruction empty/oversized guards, rollback audit, route gating.
+- `tests/ai-usage-analytics.test.ts` — aggregation, honest degradation, caps.
+- `tests/integration.test.ts` — this document lists every file; nothing is
+  destructive; no policy widens access.
+
+### Rollback
+
+None shipped, by design: the tables are new and nothing existing is altered. If the
+work is withdrawn before applying, simply do not apply this file.
+
+---
+
+## Stage 18 — `20261218000000_nextvo_zenitsu_chat_idempotency.sql`
+
+The retry-duplication fix for chat (master brief §1.9). The admin screen re-sends a
+failed message with the same client-generated uuid; without a place to store that uuid,
+a retry whose first request had actually reached the server appended the owner's
+message a second time and paid for a second answer.
+
+**What it adds**
+
+- `nextvo_zenitsu_messages.client_message_id uuid` — one uuid per logical send,
+  supplied by the screen, ignored by callers that do not send one.
+- A partial unique index on `(conversation_id, client_message_id) WHERE
+client_message_id IS NOT NULL` — the database-level guarantee that the same send,
+  twice, cannot become two rows. Unkeyed and pre-existing rows are outside the index
+  entirely.
+
+**How the code behaves**
+
+- The screen generates the key per send, keeps it on the optimistic bubble, and a
+  retry reuses it only while the send never completed — "Ask that again" on a finished
+  exchange is a deliberate new question with a new key.
+- The route claims the key _before_ the model runs, so a retry arriving mid-generation
+  finds the stored question and waits for the first answer instead of buying a second
+  one; a stored answer is replayed (`replayed: true`) in both the JSON and NDJSON
+  shapes without any model call.
+- If the column does not exist yet (this file not applied), every keyed path degrades
+  to today's behaviour and the send still works — idempotency is an enhancement, not a
+  dependency.
+
+### Verification
+
+- `tests/sql/db-zenitsu-chat-idempotency.test.ts` — the index exists, the duplicate is
+  refused by Postgres itself, unkeyed duplicates still store, other admins cannot
+  write into a conversation they do not own.
+- `tests/zenitsu-chat-idempotency.test.ts` — the decision matrix (fresh / replay /
+  answer, failed replies never replayed), the missing-column and unique-violation
+  classifications, and the source contracts for claim-before-model and key-reuse.
+- `tests/integration.test.ts` — this document lists the file; the migration is
+  additive and non-destructive.
+
+### Rollback
+
+`supabase/migrations/down/20261218000000_nextvo_zenitsu_chat_idempotency.down.sql`
+drops the index and the column; stored messages are untouched (only the key goes), and
+the screen reverts to retrying exactly as before.
+
+---
+
 ## What is deliberately not in these files
 
 - No `drop table`, `drop column` or `delete` of any kind.
@@ -537,3 +644,104 @@ column, and it should be reviewed rather than slipped in.
 - No service-role key, credential or environment value.
 - No backfill that rewrites existing financial records. The `message_count` backfill in
   Stage 1 only recomputes a cache from rows that are already there.
+
+---
+
+## Stage 19 — `20261219000000_nextvo_mobile_reliability.sql`
+
+Briefing delivery that cannot be lost between cron runs, reminders the assistant can
+schedule that ring from the server rather than the phone, and per-owner briefing hours.
+Additive and non-destructive: nothing is dropped except the replaced
+`nextvo_dispatch_briefing_call`, whose signature is unchanged.
+
+| Object                                                           | Kind      | Holds                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nextvo_mobile_briefings`                                        | new table | One row per owner per kind per Lagos day, with a validated state machine: `SCHEDULED → GENERATED → DELIVERY_PENDING → DELIVERED/EXPIRED → RECOVERY_PENDING → RECOVERED → HANDLED`. Unique on `admin_id + kind + for_date`, so a cron retry is idempotent.                       |
+| `nextvo_mobile_reminders`                                        | new table | One due reminder per row (`due_at`, `scheduled/claimed/ringing/completed/cancelled/failed`, optional `client_key` for idempotency). **Select-only for the client**: there is no insert grant, because a reminder that can ring the phone must be created by a definer function. |
+| `nextvo_reminder_create(...)`                                    | function  | Creates or returns an existing reminder for the caller. Clamps a past due time to now + 1 minute, refuses anything more than 7 days out, and honours `client_key` so a repeated tool call does not double-ring.                                                                 |
+| `nextvo_reminder_cancel(uuid)`                                   | function  | Cancels a reminder the caller owns; already-completed and cancelled rows are left alone.                                                                                                                                                                                        |
+| `nextvo_dispatch_due_reminders()`                                | function  | Service-role only (`Execute` revoked from `authenticated`). Claims due rows with `for update skip locked`, reuses the existing preferences, daily ceiling and one-ring rule, and returns `ringing` / `suppressed` / `deferred` counts.                                          |
+| `nextvo_sync_reminder_on_call()` + trigger                       | trigger   | A finished call marks its own reminder completed, so a reminder answered by an incoming call cannot ring again.                                                                                                                                                                 |
+| `nextvo_briefing_upsert/mark/history`, `nextvo_reminder_history` | functions | State transitions are validated here rather than trusted to the caller; `GENERATED → DELIVERED` is refused because skipping `DELIVERY_PENDING` would hide a delivery that never happened.                                                                                       |
+| five columns on `nextvo_zenitsu_call_preferences`                | column    | `morning_hour`, `evening_hour` (defaults 7 and 20, Lagos) plus `briefings_enabled`, `morning_enabled`, `evening_enabled`. Existing rows read as enabled at the default hours; no backfill is needed.                                                                            |
+
+**One replace, same signature.** `nextvo_dispatch_briefing_call(text, text, text)` now
+honours those columns before it rings: an owner with briefings off, or outside their
+window, is skipped exactly as an owner with no device is. Because the signature is
+unchanged, the existing cron keeps working before and after this file.
+
+**A defect this file fixed.** The mobile settings route was writing the owner's briefing
+toggles into `nextvo_notification_rules`, which is **global** — one admin's switch silenced
+every other admin's briefing, and put quiet hours onto `product_published`. The route now
+upserts only `nextvo_zenitsu_call_preferences` on `admin_id`; the global WhatsApp rule is
+returned read-only.
+
+**Rollback.** `supabase/migrations/down/20261219000000_nextvo_mobile_reliability.down.sql`
+drops both tables, both triggers, every function above and the five preference columns, and
+restores the original `nextvo_dispatch_briefing_call` body. It is exercised by
+`tests/sql/db-reminders.test.ts`: apply → roll back → assert gone → re-apply.
+
+**Grants.** `nextvo_mobile_briefings` is `select` only for `authenticated` (writes go
+through the definer functions). `nextvo_mobile_reminders` is revoked from `anon` and
+`authenticated` except `select`, and `nextvo_dispatch_due_reminders` has `Execute` revoked
+from `authenticated` — a client can never ring its own phone on a schedule it invented.
+
+---
+
+## Stage 20 — `20261220000000_nextvo_call_history_filters.sql`
+
+Replaces `nextvo_call_history_mobile` with a five-parameter signature that takes
+`p_direction` and `p_status` alongside the existing search, limit and offset.
+
+The old function paged over the owner's whole history and left the client to filter the
+page it received. The page is capped at 100 rows, so a client-side filter was never a
+filter on history: the Call history screen's "Missed" chip could only speak about the
+calls that happened to sit in the window it was handed, and an empty result meant "none
+in this page", which the screen reported as "no missed calls".
+
+The filters therefore live where the scoping already lives — inside the function, before
+`limit`/`offset` — so a filtered page is a page of matches drawn from the full history.
+An unknown direction or status returns no rows rather than every row, so a typo in a
+client can never widen a filtered list back into the unfiltered one. The old
+three-parameter signature is dropped rather than overloaded, so there is one
+implementation of the scoping, the search and the filters to keep in step.
+
+**Signature change, not a behaviour change.** The function still returns the same
+columns, still scopes on `auth.uid()` and still re-checks `nextvo_is_admin()` inside
+Postgres. `revoke`/`grant` are repeated against the new argument list; the old grants
+disappear with the old signature.
+
+**Rollback.** `supabase/migrations/down/20261220000000_nextvo_call_history_filters.down.sql`
+drops the five-parameter function and restores the original three-parameter one, so a
+rollback of this file alone still leaves the Call history screen working. The rollback
+for file 11 drops both signatures, because it has to leave no history function behind
+after a full rollback of file 11.
+
+---
+
+## Stage 21 — `20261221000000_nextvo_test_ring.sql`
+
+`nextvo_test_ring(p_reason text) returns uuid` — a ring the owner asks for himself from
+the app's Settings, so "incoming calls are on" stops being a claim he cannot verify until
+a product event happens days later.
+
+It builds the same row the event dispatcher builds: a `ringing` session with
+`direction = 'incoming'`, an `opening_message` addressed with the same salutation rule,
+and `ring_expires_at` set from the owner's `ring_seconds`. The phone's existing poll, the
+full-screen notification and the answer/decline screen therefore exercise the production
+path rather than a preview that could drift away from it.
+
+Every decision stays in Postgres, where the dispatcher makes it: the caller's identity is
+`auth.uid()` and never the request body; the incoming-calls switch must be on; there is
+already one live call; and the per-owner daily ceiling has not been reached. A refusal is
+raised as a message the route turns into a `409`, because a refused test is information
+("incoming calls are off"), not a server fault.
+
+The function is `security definer` because the owner has no `INSERT` grant on
+`nextvo_call_sessions` by design — a client that could insert a session could invent a
+call.
+
+**Rollback.** `supabase/migrations/down/20261221000000_nextvo_test_ring.down.sql` drops
+the function only. Any session it created stays: a call that already rang is history, and
+deleting history during a rollback would make the Call history screen disagree with what
+the owner saw.

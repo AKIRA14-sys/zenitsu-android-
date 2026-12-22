@@ -36,7 +36,16 @@ public final class IncomingCallHost {
     private static final AtomicBoolean loopRunning = new AtomicBoolean(false);
     private static final AtomicBoolean inFlight = new AtomicBoolean(false);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    /**
+     * The longest a call can ring (15-120s, see the call preferences) plus slack. A
+     * notification is raised once per call and never re-raised inside this window, so a
+     * 5-second re-poll cannot spam the status bar while a call sits unanswered.
+     */
+    private static final long NOTIFICATION_TTL_MS = 130_000L;
+
     private static volatile Context appContext;
+    private static volatile String notifiedCallId;
+    private static volatile long notifiedAtMillis;
 
     private IncomingCallHost() {}
 
@@ -105,6 +114,12 @@ public final class IncomingCallHost {
 
     private static void onRingFound(Context context, Models.RingingCall call) {
         if (CallActivity.isOpen()) return; // a call screen is already showing something
+        long now = System.currentTimeMillis();
+        if (call.id != null && call.id.equals(notifiedCallId) && now - notifiedAtMillis < NOTIFICATION_TTL_MS) {
+            return; // this call is already in the status bar; do not raise it again
+        }
+        notifiedCallId = call.id;
+        notifiedAtMillis = now;
         Notifier.showIncomingCall(context, call.id, call.reason, call.expiresAt);
         try {
             context.startActivity(CallActivity.incomingIntent(context, call.id));

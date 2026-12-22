@@ -503,20 +503,30 @@ public final class Models {
         }
     }
 
+    /** The server validates 0–23; this only keeps a malformed payload from reaching a label. */
+    private static int clampHour(int value) {
+        return value < 0 ? 0 : (value > 23 ? 23 : value);
+    }
+
     public static final class MobileSettings {
         public final boolean incomingCallsEnabled;
         public final boolean briefingsEnabled;
         public final boolean morningEnabled;
         public final boolean eveningEnabled;
+        /** Lagos hours the two briefings are due, 0–23. Server-owned; the app only edits them. */
+        public final int morningHour;
+        public final int eveningHour;
         public final QuietHours quietHours;
         public final int ringSeconds;
         public final Briefing schedule;
 
-        MobileSettings(boolean incomingCallsEnabled, boolean briefingsEnabled, boolean morningEnabled, boolean eveningEnabled, QuietHours quietHours, int ringSeconds, Briefing schedule) {
+        MobileSettings(boolean incomingCallsEnabled, boolean briefingsEnabled, boolean morningEnabled, boolean eveningEnabled, int morningHour, int eveningHour, QuietHours quietHours, int ringSeconds, Briefing schedule) {
             this.incomingCallsEnabled = incomingCallsEnabled;
             this.briefingsEnabled = briefingsEnabled;
             this.morningEnabled = morningEnabled;
             this.eveningEnabled = eveningEnabled;
+            this.morningHour = morningHour;
+            this.eveningHour = eveningHour;
             this.quietHours = quietHours;
             this.ringSeconds = ringSeconds;
             this.schedule = schedule;
@@ -529,6 +539,8 @@ public final class Models {
                     Json.bool(o, "briefingsEnabled", true),
                     Json.bool(o, "morningEnabled", true),
                     Json.bool(o, "eveningEnabled", true),
+                    clampHour(Json.integer(o, "morningHour", 7)),
+                    clampHour(Json.integer(o, "eveningHour", 20)),
                     new QuietHours(Json.integer(quiet, "from", 22), Json.integer(quiet, "to", 7)),
                     Json.integer(o, "ringSeconds", 45),
                     Briefing.fromJson(Json.obj(o, "schedule")));

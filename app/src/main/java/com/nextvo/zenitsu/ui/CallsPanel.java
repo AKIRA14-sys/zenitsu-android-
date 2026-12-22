@@ -18,6 +18,7 @@ import com.nextvo.zenitsu.data.SessionManager;
 import com.nextvo.zenitsu.util.Async;
 import com.nextvo.zenitsu.util.TimeFmt;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -25,8 +26,13 @@ import java.util.List;
  * incoming, missed and declined alike.
  *
  * The history is read through `nextvo_call_history_mobile`, scoped to the signed-in owner
- * in SQL. Each entry opens the transcript and summary; the summary is generated once, on
- * demand, by the same engine and budget as every other Zenitsu answer.
+ * in SQL, and the direction/status chips are passed into that same call so the database
+ * filters before it pages. Each entry opens the transcript and summary; the summary is
+ * generated once, on demand, by the same engine and budget as every other Zenitsu answer.
+ *
+ * The screen also carries a test ring: "incoming calls are on" is a claim the owner cannot
+ * otherwise verify until a product event happens, so he can ask for a call now and watch
+ * the real notification, the real answer/decline screen and the real session appear.
  */
 final class CallsPanel implements MainActivity.Panel {
     private final MainActivity activity;
@@ -35,7 +41,10 @@ final class CallsPanel implements MainActivity.Panel {
     private final TextView status;
     private final LinearLayout list;
     private final EditText search;
+    /** status -> its chip, so the selected one is painted without four branches. */
+    private final java.util.LinkedHashMap<String, MaterialButton> filters = new java.util.LinkedHashMap<>();
     private String query = "";
+    private String filter = "all";
     private boolean loading = false;
 
     CallsPanel(MainActivity activity) {
@@ -47,6 +56,10 @@ final class CallsPanel implements MainActivity.Panel {
         MaterialButton start = Ui.button(activity, "Call Zenitsu", true);
         start.setOnClickListener(v -> activity.openCall());
         content.addView(start, Ui.matchWrapTop(14));
+
+        MaterialButton testRing = Ui.button(activity, "Test incoming call", false);
+        testRing.setOnClickListener(v -> testIncomingCall());
+        content.addView(testRing, Ui.matchWrapTop(8));
 
         LinearLayout searchRow = Ui.row(activity);
         search = Ui.plainField(activity, "Search calls");
@@ -62,6 +75,24 @@ final class CallsPanel implements MainActivity.Panel {
         });
         searchRow.addView(find, findParams);
         content.addView(searchRow, Ui.matchWrapTop(12));
+
+        // Quick filters. They travel to the database with the query: nextvo_call_history_mobile
+        // filters before it pages, so a chip describes the whole history rather than the
+        // hundred rows that happened to be handed over.
+        LinearLayout filterRow = Ui.row(activity);
+        String[] keys = { "all", "incoming", "outgoing", "missed" };
+        String[] labels = { "All", "Incoming", "Outgoing", "Missed" };
+        for (int i = 0; i < keys.length; i++) {
+            MaterialButton chip = Ui.button(activity, labels[i], i == 0);
+            LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) chipParams.leftMargin = Ui.dp(activity, 6);
+            final String key = keys[i];
+            chip.setOnClickListener(v -> selectFilter(key));
+            filterRow.addView(chip, chipParams);
+            filters.put(key, chip);
+        }
+        content.addView(filterRow, Ui.matchWrapTop(10));
 
         status = Ui.muted(activity, "Loading…");
         content.addView(status, Ui.matchWrapTop(8));
@@ -82,12 +113,30 @@ final class CallsPanel implements MainActivity.Panel {
         refresh();
     }
 
+    private void selectFilter(String value) {
+        filter = value;
+        for (java.util.Map.Entry<String, MaterialButton> entry : filters.entrySet()) {
+            boolean selected = entry.getKey().equals(filter);
+            MaterialButton chip = entry.getValue();
+            chip.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    Ui.color(activity, selected ? R.color.zenitsu_accent : R.color.zenitsu_surface_alt)));
+            chip.setTextColor(Ui.color(activity, selected ? R.color.zenitsu_on_accent : R.color.zenitsu_text));
+        }
+        refresh();
+    }
+
     void refresh() {
         if (loading) return;
         loading = true;
         status.setText("Loading…");
         final String q = query;
-        Async.io(() -> Repo.callHistory(q.isEmpty() ? null : q), new Async.Result<List<Models.CallHistoryItem>>() {
+        final String direction = "incoming".equals(filter) ? "incoming"
+                : ("outgoing".equals(filter) ? "outgoing" : null);
+        // Named statusFilter, not status: a local called `status` would shadow the
+        // status line for the whole method, and the error path below writes to it.
+        final String statusFilter = "missed".equals(filter) ? "missed" : null;
+        Async.io(() -> Repo.callHistory(q.isEmpty() ? null : q, direction, statusFilter),
+                new Async.Result<List<Models.CallHistoryItem>>() {
             @Override
             public void onSuccess(List<Models.CallHistoryItem> calls) {
                 loading = false;
@@ -113,14 +162,64 @@ final class CallsPanel implements MainActivity.Panel {
         });
     }
 
+    /**
+     * Rings this phone through the same session an event-driven call creates.
+     *
+     * A refusal is information rather than a failure: the server refuses when incoming
+     * calls are switched off or the daily ceiling is reached, and the owner needs that
+     * sentence on the screen instead of a generic error.
+     */
+    private void testIncomingCall() {
+        status.setText("Asking the server to ring this phone…");
+        Async.io(Repo::testIncomingCall, new Async.Result<String>() {
+            @Override
+            public void onSuccess(String callId) {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                status.setText("Ringing this phone — answer or decline it from the notification.");
+            }
+
+            @Override
+            public void onError(Exception error) {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (error instanceof ApiException) {
+                    ApiException api = (ApiException) error;
+                    if (api.isUnauthorized() || api.isForbidden()) {
+                        SessionManager.get(activity).signOutLocally(api.isForbidden() ? "forbidden" : "expired");
+                        return;
+                    }
+                    status.setText(api.getMessage());
+                    return;
+                }
+                status.setText("The test call could not be placed.");
+            }
+        });
+    }
+
     private void render(List<Models.CallHistoryItem> calls) {
         list.removeAllViews();
-        if (calls.isEmpty()) {
-            status.setText(query.isEmpty() ? "No calls yet." : "No calls match that search.");
+        int loaded = calls.size();
+        // The database already applied the chip, so the rows are the answer — filtering
+        // them again here would only ever hide rows the server meant to include.
+        List<Models.CallHistoryItem> shown = calls;
+        if (shown.isEmpty()) {
+            // The server already applied the chip, so an empty list is the answer rather
+            // than a gap in the page — it says so plainly instead of blaming the window.
+            if (!"all".equals(filter)) {
+                status.setText("No " + filter + " calls.");
+            } else if (!query.isEmpty()) {
+                status.setText("No calls match that search.");
+            } else {
+                status.setText("No calls yet.");
+            }
             return;
         }
-        status.setText(calls.size() + (calls.size() == 1 ? " call" : " calls"));
-        for (Models.CallHistoryItem call : calls) {
+        StringBuilder count = new StringBuilder();
+        count.append(shown.size()).append(shown.size() == 1 ? " call" : " calls");
+        if (!"all".equals(filter)) count.append(" · ").append(filter);
+        // A full page means matches older than the hundredth are simply not in view.
+        if (loaded >= 100) count.append("  ·  first 100 matches");
+        status.setText(count.toString());
+        for (Models.CallHistoryItem call : shown) {
             LinearLayout card = Ui.card(activity, 14);
 
             LinearLayout top = Ui.row(activity);

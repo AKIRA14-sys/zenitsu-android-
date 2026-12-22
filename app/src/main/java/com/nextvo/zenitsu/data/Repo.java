@@ -187,15 +187,33 @@ public final class Repo {
         return MobileApi.postEmpty("/api/mobile/calls/dispatch");
     }
 
-    public static List<Models.CallHistoryItem> callHistory(String query) throws ApiException {
-        String path = "/api/mobile/calls/history?limit=50";
+    /**
+     * The call list. `direction` and `status` are pushed into the database rather than
+     * applied to the page it returns, so the rows come back already filtered and the
+     * page is a page of matches instead of a window the client then narrows.
+     */
+    public static List<Models.CallHistoryItem> callHistory(String query, String direction, String status) throws ApiException {
+        String path = "/api/mobile/calls/history?limit=100";
         if (query != null && !query.trim().isEmpty()) path += "&q=" + encode(query.trim());
+        if (direction != null && !direction.isEmpty()) path += "&direction=" + encode(direction);
+        if (status != null && !status.isEmpty()) path += "&status=" + encode(status);
         JSONObject response = MobileApi.get(path);
         List<Models.CallHistoryItem> out = new ArrayList<>();
         for (JSONObject o : Json.objectList(Json.arr(response, "calls"))) {
             out.add(Models.CallHistoryItem.fromJson(o));
         }
         return out;
+    }
+
+    /**
+     * Asks the server to ring this phone on demand. The ring is created by
+     * `nextvo_test_ring`, which applies the incoming-calls switch, the one-live-call rule
+     * and the daily ceiling in Postgres — a refusal comes back as an ApiException with
+     * the reason the owner needs to read, not as a silent no-op.
+     */
+    public static String testIncomingCall() throws ApiException {
+        JSONObject response = MobileApi.postEmpty("/api/mobile/calls/test-ring");
+        return Json.str(response, "callId", null);
     }
 
     public static Models.CallDetail callDetail(String callId, boolean summarize) throws ApiException {
@@ -268,8 +286,10 @@ public final class Repo {
         return Models.Diagnostics.fromJson(MobileApi.get("/api/mobile/diagnostics" + (deep ? "?deep=1" : "")));
     }
 
-    public static List<Models.Approval> approvals(String status) throws ApiException {
-        JSONObject response = MobileApi.get("/api/mobile/approvals?status=" + encode(status == null ? "pending" : status));
+    public static List<Models.Approval> approvals(String status, String query) throws ApiException {
+        String path = "/api/mobile/approvals?status=" + encode(status == null || status.isEmpty() ? "pending" : status);
+        if (query != null && !query.trim().isEmpty()) path += "&q=" + encode(query.trim());
+        JSONObject response = MobileApi.get(path);
         List<Models.Approval> out = new ArrayList<>();
         for (JSONObject o : Json.objectList(Json.arr(response, "approvals"))) {
             out.add(Models.Approval.fromJson(o));

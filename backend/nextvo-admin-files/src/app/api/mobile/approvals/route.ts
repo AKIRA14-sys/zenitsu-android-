@@ -47,15 +47,28 @@ export async function GET(request: Request) {
   const context = await requireMobileAdmin(request);
   if ("response" in context) return context.response;
 
-  const statusParam = new URL(request.url).searchParams.get("status") ?? "pending";
+  const url = new URL(request.url);
+  const statusParam = url.searchParams.get("status") ?? "pending";
   const status = STATUSES.has(statusParam) ? statusParam : "pending";
 
-  const { data, error } = await context.supabase
+  // Free-text search over the action, summary and reason. The needle is reduced to
+  // word characters before it reaches PostgREST, because the `or=` filter is a tiny
+  // expression language and a raw comma or quote in the query would end it early.
+  const needle = (url.searchParams.get("q") ?? "")
+    .replace(/[^A-Za-z0-9 -]/g, " ")
+    .trim()
+    .slice(0, 200);
+  const pattern = needle ? `%${needle}%` : null;
+
+  let queue = context.supabase
     .from("nextvo_zenitsu_approvals")
     .select("id,action,summary,reason,estimated_cost_ngn,status,requested_at,decided_at,decision_note,executed_at")
-    .eq("status", status)
-    .order("requested_at", { ascending: false })
-    .limit(100);
+    .eq("status", status);
+  if (pattern) {
+    // The needle is word characters only, so quoting it cannot be broken out of.
+    queue = queue.or(`action.ilike."${pattern}",summary.ilike."${pattern}",reason.ilike."${pattern}"`);
+  }
+  const { data, error } = await queue.order("requested_at", { ascending: false }).limit(100);
 
   if (error) {
     const missing = error.code === "42P01" || /does not exist/i.test(error.message);
@@ -88,5 +101,5 @@ export async function GET(request: Request) {
     // Optional enrichment only.
   }
 
-  return json({ approvals, status, registry });
+  return json({ approvals, status, registry, query: needle });
 }

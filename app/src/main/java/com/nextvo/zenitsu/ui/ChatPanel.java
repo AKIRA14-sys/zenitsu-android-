@@ -1,8 +1,11 @@
 package com.nextvo.zenitsu.ui;
 
 import android.graphics.Typeface;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -14,6 +17,7 @@ import com.nextvo.zenitsu.data.ApiException;
 import com.nextvo.zenitsu.data.Models;
 import com.nextvo.zenitsu.data.Repo;
 import com.nextvo.zenitsu.data.SessionManager;
+import com.nextvo.zenitsu.data.StreamingChat;
 import com.nextvo.zenitsu.util.Async;
 import com.nextvo.zenitsu.util.TimeFmt;
 
@@ -50,6 +54,17 @@ final class ChatPanel implements MainActivity.Panel {
     private boolean inConversation = false;
     private boolean sending = false;
     private boolean loadingList = false;
+
+    /** The bubble the live stream is writing into, while one turn is being generated. */
+    private TextView liveBubble = null;
+    private StreamingChat.Handle liveStream = null;
+    /**
+     * The last send that failed, kept with the client message id it went out under so the
+     * owner can retry the SAME logical send: the server replays the stored answer instead
+     * of writing the question twice.
+     */
+    private String retryMessage = null;
+    private String retryKey = null;
 
     ChatPanel(MainActivity activity) {
         this.activity = activity;
@@ -119,6 +134,21 @@ final class ChatPanel implements MainActivity.Panel {
         composer.addView(sendButton, sendParams);
         threadView.addView(composer);
 
+        // The button reads "Retry" only while the box is empty and the previous send
+        // failed; the moment there is something new to say it is a Send again.
+        input.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable text) {
+                updateSendLabel();
+            }
+        });
+
         root.addView(listScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
@@ -137,6 +167,7 @@ final class ChatPanel implements MainActivity.Panel {
     }
 
     void showList() {
+        cancelLiveStream();
         inConversation = false;
         conversationId = null;
         root.removeAllViews();
@@ -145,6 +176,7 @@ final class ChatPanel implements MainActivity.Panel {
     }
 
     void openConversation(String id) {
+        cancelLiveStream();
         inConversation = true;
         conversationId = id;
         threadMessages.removeAllViews();
@@ -234,27 +266,76 @@ final class ChatPanel implements MainActivity.Panel {
     }
 
     private void send() {
-        if (sending) return;
-        final String text = input.getText().toString().trim();
-        if (text.isEmpty()) return;
+        // While a turn is in flight the button is Stop: the owner can cut a long answer
+        // short without losing what has already arrived on screen.
+        if (sending) {
+            stopStream();
+            return;
+        }
+
+        String typed = input.getText().toString().trim();
+        final String text;
+        final String key;
+        if (typed.isEmpty()) {
+            if (retryMessage == null) return; // nothing to say and nothing to retry
+            text = retryMessage;
+            key = retryKey;
+        } else {
+            text = typed;
+            key = java.util.UUID.randomUUID().toString();
+            retryMessage = null;
+            retryKey = null;
+        }
+
         input.setText("");
         sending = true;
-        sendButton.setEnabled(false);
+        updateSendLabel();
         Ui.setVisible(progress, true);
-        Ui.setVisible(threadStatus, false);
+        threadStatus.setText("Zenitsu is thinking…");
+        Ui.setVisible(threadStatus, true);
         addBubble("owner", text, true);
         if (threadTitle.getText().toString().equals("New conversation")) threadTitle.setText("Conversation");
 
         final String thread = conversationId;
-        Async.io(() -> Repo.chat(text, thread), new Async.Result<Models.ChatReply>() {
+        liveBubble = null;
+        liveStream = StreamingChat.send(text, thread, key, new StreamingChat.Listener() {
             @Override
-            public void onSuccess(Models.ChatReply reply) {
-                sending = false;
-                if (activity.isFinishing() || activity.isDestroyed()) return;
-                sendButton.setEnabled(true);
+            public void onDelta(String token) {
+                if (!inConversation || activity.isFinishing() || activity.isDestroyed()) return;
+                Ui.setVisible(threadStatus, false);
                 Ui.setVisible(progress, false);
+                appendDelta(token);
+            }
+
+            @Override
+            public void onTool(List<String> tools) {
+                if (!inConversation || activity.isFinishing() || activity.isDestroyed()) return;
+                // That round was a tool call: whatever was streamed was JSON, not prose.
+                // Drop it — `done` replaces the bubble with the real answer anyway.
+                dropLiveBubble();
+                threadStatus.setText("Reading live data…");
+                Ui.setVisible(threadStatus, true);
+            }
+
+            @Override
+            public void onDone(Models.ChatReply reply) {
+                sending = false;
+                liveStream = null;
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                Ui.setVisible(progress, false);
+                Ui.setVisible(threadStatus, false);
+                retryMessage = null;
+                retryKey = null;
+                updateSendLabel();
                 conversationId = reply.conversationId;
-                addBubble("zenitsu", reply.reply, true);
+                // `done` is authoritative: whatever was streamed is replaced by it, so a
+                // retried provider attempt never appears twice in the transcript.
+                if (liveBubble != null) {
+                    liveBubble.setText(reply.reply);
+                    liveBubble = null;
+                } else {
+                    addBubble("zenitsu", reply.reply, false);
+                }
                 if (!reply.tools.isEmpty()) {
                     StringBuilder tools = new StringBuilder("Read: ");
                     for (int i = 0; i < reply.tools.size(); i++) {
@@ -277,9 +358,17 @@ final class ChatPanel implements MainActivity.Panel {
             @Override
             public void onError(Exception error) {
                 sending = false;
+                liveStream = null;
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                sendButton.setEnabled(true);
                 Ui.setVisible(progress, false);
+                Ui.setVisible(threadStatus, false);
+                // Nothing was stored beyond the question, so the same send can go again
+                // under the same key and the server will not write the question twice.
+                retryMessage = text;
+                retryKey = key;
+                updateSendLabel();
+                // The provisional text was never part of a finished answer.
+                dropLiveBubble();
                 if (error instanceof ApiException) {
                     ApiException api = (ApiException) error;
                     if (api.isUnauthorized() || api.isForbidden()) {
@@ -304,7 +393,62 @@ final class ChatPanel implements MainActivity.Panel {
         });
     }
 
-    private void addBubble(String role, String text, boolean scroll) {
+    /** The label follows what the button would actually do if it were tapped. */
+    private void updateSendLabel() {
+        if (sending) {
+            sendButton.setText("Stop");
+            return;
+        }
+        sendButton.setText(input.getText().length() == 0 && retryMessage != null ? "Retry" : "Send");
+    }
+
+    /** Cut an in-flight stream short. The server finishes and saves the reply either way. */
+    private void stopStream() {
+        StreamingChat.Handle handle = liveStream;
+        liveStream = null;
+        if (handle != null) handle.cancel();
+        liveBubble = null;
+        sending = false;
+        updateSendLabel();
+        Ui.setVisible(progress, false);
+        threadStatus.setText("Stopped. Zenitsu is still finishing that reply — it will be here when you reopen this conversation.");
+        Ui.setVisible(threadStatus, true);
+    }
+
+    /** Leaving the thread stops the stream; the reply is already on its way to history. */
+    private void cancelLiveStream() {
+        StreamingChat.Handle handle = liveStream;
+        liveStream = null;
+        if (handle != null) handle.cancel();
+        liveBubble = null;
+        if (sending) {
+            sending = false;
+            updateSendLabel();
+            Ui.setVisible(progress, false);
+            Ui.setVisible(threadStatus, false);
+        }
+    }
+
+    private void appendDelta(String token) {
+        if (liveBubble == null) {
+            liveBubble = addBubble("zenitsu", token, true);
+        } else {
+            liveBubble.append(token);
+            scrollThreadToBottom();
+        }
+    }
+
+    /** Removes the half-written bubble, row and all, so a tool round leaves no debris. */
+    private void dropLiveBubble() {
+        if (liveBubble == null) return;
+        ViewParent parent = liveBubble.getParent();
+        if (parent instanceof View && parent.getParent() instanceof LinearLayout) {
+            ((LinearLayout) parent.getParent()).removeView((View) parent);
+        }
+        liveBubble = null;
+    }
+
+    private TextView addBubble(String role, String text, boolean scroll) {
         boolean mine = "owner".equals(role);
         boolean error = "error".equals(role);
 
@@ -341,6 +485,7 @@ final class ChatPanel implements MainActivity.Panel {
         threadMessages.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         if (scroll) scrollThreadToBottom();
+        return bubble;
     }
 
     private void scrollThreadToBottom() {
